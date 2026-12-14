@@ -152,6 +152,8 @@ private:
 };
 
 void LatteCP_processCommandBuffer(DrawPassContext& drawPassCtx);
+extern "C" bool botw_menu_paused();
+void LatteRenderTarget_PresentMenuPausedFrame();
 
 // called whenever the GPU runs out of commands or hits a wait condition (semaphores, HLE waits)
 void LatteCP_signalEnterWait()
@@ -192,10 +194,8 @@ uint32 LatteCP_readU32Deprc()
 		LatteTiming_HandleTimedVsync();
 		LatteAsyncCommands_checkAndExecute();
 #ifdef BOTWRECOMP
-		extern "C" bool botw_menu_paused();
 		if (botw_menu_paused())
 		{
-			extern void LatteRenderTarget_PresentMenuPausedFrame();
 			LatteRenderTarget_PresentMenuPausedFrame();
 			std::this_thread::sleep_for(std::chrono::milliseconds(16));
 			performanceMonitor.gpuTime_idleTime.endMeasuring();
