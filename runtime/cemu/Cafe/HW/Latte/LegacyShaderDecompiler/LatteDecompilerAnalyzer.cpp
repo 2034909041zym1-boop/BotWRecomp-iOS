@@ -585,6 +585,8 @@ namespace LatteDecompiler
 		{
 			decompilerContext->hasUniformVarBlock = true; // uf_verticesPerInstance and uf_streamoutBufferBase*
 		}
+		if (decompilerContext->shaderType == LatteConst::ShaderType::Pixel && LatteDecompiler_GetFogColorTarget(decompilerContext->shaderBaseHash) >= 0)
+			decompilerContext->hasUniformVarBlock = true; // fogScale
 #ifdef ENABLE_METAL
 		if (g_renderer->GetType() == RendererAPI::Metal)
 		{

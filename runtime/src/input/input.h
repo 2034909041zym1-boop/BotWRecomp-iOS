@@ -15,6 +15,7 @@ struct PadState {
     float lx = 0, ly = 0, rx = 0, ry = 0;  // -1..1, +y = up
 };
 PadState gamepad();               // current state (thread-safe snapshot)
+uint32_t current_buttons();       // shortcut for gamepad().buttons
 void set_gamepad(const PadState&);  // from the host event loop / test script
 
 // GamePad rumble (VPADControlMotor): pattern bits at 120 Hz, played back as 60 Hz on/off steps (as Cemu)

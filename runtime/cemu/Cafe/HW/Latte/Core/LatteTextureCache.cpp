@@ -323,8 +323,11 @@ bool LatteTC_IsTextureDataOverwritten(LatteTexture* texture)
 	return true;
 }
 
+void LatteRenderTarget_ClearCachedTVView(LatteTexture* texture);
+
 void LatteTexture_Delete(LatteTexture* texture)
 {
+	LatteRenderTarget_ClearCachedTVView(texture);
 	LatteTC_UnregisterTexture(texture);
 	LatteMRT::NotifyTextureDeletion(texture);
 	LatteTextureReadback_NotifyTextureDeletion(texture);

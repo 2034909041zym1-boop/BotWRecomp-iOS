@@ -20,6 +20,7 @@
 //   hide   taps the eye button, checks the stick is dead, taps it again, checks the stick works
 //   menu   taps the menu button, then outside the menu (closes it), then the button and the menu's X
 #include "touch.h"
+#include "soft_keyboard.h"
 
 #include <SDL3/SDL.h>
 #ifdef __APPLE__
@@ -675,6 +676,7 @@ void event(const SDL_Event& e) {
     if (e.type == SDL_EVENT_FINGER_DOWN) {
         // touches while the settings menu is open belong to the menu (ImGui gets them as mouse events),
         // except a tap outside it or on its X, which closes it
+        if (swkbd_ui_active()) return;
         if (menu::is_open()) {
             if (menu::touch_close(f.x, f.y)) LOG("touch: settings menu closed by a tap");
             return;

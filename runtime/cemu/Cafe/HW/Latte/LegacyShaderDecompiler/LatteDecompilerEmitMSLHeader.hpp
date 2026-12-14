@@ -133,6 +133,15 @@ namespace LatteDecompiler
 			uniformCurrentOffset += 8;
 		}
 
+		// BotWRecomp: scale distant atmospheric fog alpha without recompiling shaders
+		if (shader->shaderType == LatteConst::ShaderType::Pixel && LatteDecompiler_GetFogColorTarget(decompilerContext->shaderBaseHash) >= 0)
+		{
+			uniformCurrentOffset = (uniformCurrentOffset + 3) & ~3;
+			src->add("float fogScale;" _CRLF);
+			uniformOffsets.offset_fogScale = uniformCurrentOffset;
+			uniformCurrentOffset += 4;
+		}
+
 		src->add("};" _CRLF _CRLF);
 
 		uniformOffsets.offset_endOfBlock = uniformCurrentOffset;

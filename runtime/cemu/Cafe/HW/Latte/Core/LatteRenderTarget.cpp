@@ -899,9 +899,20 @@ void LatteRenderTarget_getScreenImageArea(sint32* x, sint32* y, sint32* width, s
 }
 
 void botw_capture_hook(LatteTextureView* textureView, bool isPadView);  // BotWRecomp: --capture
+extern "C" bool botw_menu_paused();
+
+static LatteTextureView* s_lastTVTextureView = nullptr;
+
+void LatteRenderTarget_ClearCachedTVView(LatteTexture* texture)
+{
+	if (s_lastTVTextureView && s_lastTVTextureView->baseTexture == texture)
+		s_lastTVTextureView = nullptr;
+}
 
 void LatteRenderTarget_copyToBackbuffer(LatteTextureView* textureView, bool isPadView)
 {
+	if (!isPadView)
+		s_lastTVTextureView = textureView;
 	// make sure texture is updated to latest data in cache
 	LatteTexture_UpdateDataToLatest(textureView->baseTexture);
 	botw_capture_hook(textureView, isPadView);  // BotWRecomp
@@ -1021,7 +1032,7 @@ void LatteRenderTarget_copyToBackbuffer(LatteTextureView* textureView, bool isPa
 	}
 	cemu_assert(shader);
 	const bool linearFilter = (filter == LatteTextureView::MagFilter::kLinear);
-	if (!isPadView && GetConfig().frame_gen != 0 && g_renderer->FrameGenPrepare(textureView, isPadView))
+	if (!isPadView && GetConfig().frame_gen != 0 && !botw_menu_paused() && g_renderer->FrameGenPrepare(textureView, isPadView))
 	{
 		g_renderer->DrawBackbufferQuadInterpolated(shader, linearFilter, imageX, imageY, imageWidth, imageHeight, isPadView, clearBackground);
 		if (g_renderer->ImguiBegin(true))
@@ -1041,6 +1052,14 @@ void LatteRenderTarget_copyToBackbuffer(LatteTextureView* textureView, bool isPa
 	nn::erreula::render(!isPadView);
 	LatteOverlay_render(isPadView);
 	g_renderer->ImguiEnd();
+}
+
+void LatteRenderTarget_PresentMenuPausedFrame()
+{
+	if (!s_lastTVTextureView)
+		return;
+	LatteRenderTarget_copyToBackbuffer(s_lastTVTextureView, false);
+	g_renderer->SwapBuffers(true, false);
 }
 
 void LatteRenderTarget_itHLECopyColorBufferToScanBuffer(MPTR colorBufferPtr, uint32 colorBufferWidth, uint32 colorBufferHeight, uint32 colorBufferSliceIndex, uint32 colorBufferFormat, uint32 colorBufferPitch, Latte::E_HWTILEMODE colorBufferTilemode, uint32 colorBufferSwizzle, uint32 renderTarget)

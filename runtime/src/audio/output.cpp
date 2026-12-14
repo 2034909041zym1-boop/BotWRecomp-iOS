@@ -57,9 +57,21 @@ void init() {
 }
 
 std::atomic<float> g_volume{1.0f};
+std::atomic<bool> g_menu_paused{false};
 void set_volume(float v) { g_volume = std::clamp(v, 0.0f, 1.0f); }
+void set_menu_paused(bool paused) {
+    bool prev = g_menu_paused.exchange(paused, std::memory_order_relaxed);
+    if (!g_stream || prev == paused) return;
+    if (paused) {
+        SDL_ClearAudioStream(g_stream);
+        SDL_PauseAudioStreamDevice(g_stream);
+    } else {
+        SDL_ResumeAudioStreamDevice(g_stream);
+    }
+}
 
 void push_tv(const int16_t* in, int frames, int channels) {
+    if (g_menu_paused.load(std::memory_order_relaxed)) return;
     const float vol = g_volume;
     g_stereo.resize((size_t)frames * 2);
     for (int i = 0; i < frames; i++) {

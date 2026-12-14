@@ -13,8 +13,11 @@
 extern "C" void swkbd_ui_precreate();  // cemu_shims/soft_keyboard.cpp
 extern "C" int swkbd_ui_active();
 extern "C" void swkbd_ui_input(uint32_t buttons, float lx, float ly);
+extern "C" void swkbd_ui_pointer(float x, float y, bool down);
 extern "C" void ios_motion_start();       // src/host/ios_motion.mm: phone sensors -> input::motion_sensor
 extern "C" void ios_motion_stop();
+#else
+#include "soft_keyboard.h"
 #endif
 
 #include <atomic>
@@ -23,12 +26,14 @@ extern "C" void ios_motion_stop();
 #include <mutex>
 #include <vector>
 
+#include "../audio/output.h"
 #include "../input/input.h"
 #include "../log.h"
 #include "../os.h"
 #include "../latte/latte.h"
 
 extern std::atomic<pthread_t> g_gpu_thread;  // cemu_shims/overlay_menu.cpp: Cemu's GPU thread
+extern std::atomic<int> g_pause_on_menu;     // settings.cpp
 #include "menu.h"
 #include "touch.h"
 #include "../thread.h"
@@ -44,6 +49,9 @@ static std::atomic<int> g_thermal_state{0};
 static std::atomic<bool> g_low_power_mode{false};
 static std::mutex g_bg_lock;
 static std::condition_variable g_bg_cv;
+static std::atomic<int> g_menu_step_frames{0};
+static std::mutex g_menu_pause_lock;
+static std::condition_variable g_menu_pause_cv;
 
 extern "C" int botw_thermal_state() { return g_thermal_state.load(std::memory_order_relaxed); }
 
@@ -85,6 +93,41 @@ extern "C" void botw_wait_while_background() {
     g_bg_cv.wait(l, [] {
         return !g_app_in_background.load(std::memory_order_acquire) || g_app_terminating.load(std::memory_order_acquire);
     });
+}
+
+extern "C" bool botw_menu_paused() {
+    return menu::is_open() && g_pause_on_menu.load(std::memory_order_relaxed) != 0 &&
+           g_menu_step_frames.load(std::memory_order_acquire) <= 0 &&
+           !g_app_in_background.load(std::memory_order_acquire) &&
+           !g_app_terminating.load(std::memory_order_acquire);
+}
+
+extern "C" void botw_menu_notify_pause_changed() {
+    g_menu_pause_cv.notify_all();
+    audio::set_menu_paused(botw_menu_paused());
+}
+
+extern "C" void botw_menu_request_step(int frames) {
+    if (frames <= 0) return;
+    g_menu_step_frames.fetch_add(frames, std::memory_order_acq_rel);
+    audio::set_menu_paused(false);
+    g_menu_pause_cv.notify_all();
+}
+
+extern "C" void botw_menu_consume_step() {
+    int cur = g_menu_step_frames.load(std::memory_order_acquire);
+    while (cur > 0) {
+        if (g_menu_step_frames.compare_exchange_weak(cur, cur - 1, std::memory_order_acq_rel)) {
+            if (cur - 1 == 0 && menu::is_open() && g_pause_on_menu.load(std::memory_order_relaxed) != 0)
+                audio::set_menu_paused(true);
+            return;
+        }
+    }
+}
+
+extern "C" void botw_wait_while_menu_paused() {
+    std::unique_lock<std::mutex> l(g_menu_pause_lock);
+    g_menu_pause_cv.wait_for(l, std::chrono::milliseconds(50), [] { return !botw_menu_paused(); });
 }
 
 static void set_background_state(bool bg, const char* source) {
@@ -304,26 +347,27 @@ void apply_input() {
         if (SDL_GetGamepadAxis(g_pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000) s.buttons |= input::BTN_ZR;
     }
     touch::apply(s);  // on-screen controls (s is cleared below while the menu is open)
-    if (menu::is_open()) {  // the menu owns the controls; the game sees nothing pressed
+    if (swkbd_ui_active()) {
+        swkbd_ui_input(s.buttons, s.lx, s.ly);
         s = input::PadState{};
-        if (g_pad) {  // left stick navigates the menu
+    } else if (menu::is_open()) {  // the menu owns the controls; the game sees nothing pressed
+        s = input::PadState{};
+        if (g_pad) {  // left stick & triggers navigate the menu
             static int last_y = 0, last_x = 0;
+            static bool last_lt = false, last_rt = false;
             float y = -SDL_GetGamepadAxis(g_pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0f;
             float x = SDL_GetGamepadAxis(g_pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0f;
             int dy = y > 0.6f ? 1 : y < -0.6f ? -1 : 0, dx = x > 0.6f ? 1 : x < -0.6f ? -1 : 0;
             if (dy && dy != last_y) menu::move(-dy);
             if (dx && dx != last_x) menu::change(dx);
             last_y = dy, last_x = dx;
+            bool lt = SDL_GetGamepadAxis(g_pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16000;
+            bool rt = SDL_GetGamepadAxis(g_pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000;
+            if (lt && !last_lt) menu::switch_subtab(-1);
+            if (rt && !last_rt) menu::switch_subtab(+1);
+            last_lt = lt, last_rt = rt;
         }
     }
-    // The on-screen keyboard owns the controls while it is up, so the game does not also react to
-    // the d-pad / A / B presses used to pick letters.
-#if TARGET_OS_IOS
-    if (swkbd_ui_active()) {
-        swkbd_ui_input(s.buttons, s.lx, s.ly);
-        s = input::PadState{};
-    }
-#endif
     // scripted input
     {
         std::lock_guard<std::mutex> l(g_script_lock);
@@ -538,8 +582,10 @@ void run() {
                     input::set_stick_gyro(next);
                     LOG("input: stick gyro %s", next ? "ON" : "OFF");
                 }
-                else if (menu::is_open()) {
-                    if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) menu::move(-1);
+                else if (menu::is_open() && !swkbd_ui_active()) {
+                    if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) menu::switch_tab(-1);
+                    else if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) menu::switch_tab(+1);
+                    else if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) menu::move(-1);
                     else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) menu::move(+1);
                     else if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) menu::change(-1);
                     else if (b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) menu::change(+1);
@@ -567,7 +613,8 @@ void run() {
                 float my = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.y : e.button.y;
                 bool down = e.type == SDL_EVENT_MOUSE_MOTION ? (e.motion.state & SDL_BUTTON_LMASK) != 0
                                                              : e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
-                menu::pointer(mx * density, my * density, down);
+                if (swkbd_ui_active()) swkbd_ui_pointer(mx * density, my * density, down);
+                else menu::pointer(mx * density, my * density, down);
             } else if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
                 g_draw_w = e.window.data1;
                 g_draw_h = e.window.data2;
@@ -587,7 +634,7 @@ void run() {
         {
             static uint64_t seen = 0, changed_ms = 0, dumped_ms = 0;
             uint64_t ms = SDL_GetTicks(), gf = g_game_frames;
-            if (gf != seen || botw_is_background()) seen = gf, changed_ms = ms;
+            if (gf != seen || botw_is_background() || botw_menu_paused()) seen = gf, changed_ms = ms;
             else if (gf && ms - changed_ms > 8000 && (!dumped_ms || ms - dumped_ms > 60000)) {
                 LOG("watchdog: no game frame for %llu s (frame %llu), thread dump:", (unsigned long long)(ms - changed_ms) / 1000,
                     (unsigned long long)gf);
@@ -599,7 +646,7 @@ void run() {
         {
             static uint64_t movie_dump_ms = 0;
             uint64_t ms = SDL_GetTicks();
-            if (!botw_is_background() && h264_movie_stalled() && (!movie_dump_ms || ms - movie_dump_ms > 10000)) {
+            if (!botw_is_background() && !botw_menu_paused() && h264_movie_stalled() && (!movie_dump_ms || ms - movie_dump_ms > 10000)) {
                 LOG("watchdog: h264 movie stalled (no decode for >2 s), dumping guest threads:");
                 threads::dump(true);
                 movie_dump_ms = ms;
@@ -613,7 +660,7 @@ void run() {
             static int taken = 0, dump_taken = 0;
             uint64_t ms = SDL_GetTicks(), gf = g_game_frames;
             if (ms - win_ms >= 1000) {
-                bool now_slow = !botw_is_background() && win_gf && gf - win_gf < 6;
+                bool now_slow = !botw_is_background() && !botw_menu_paused() && win_gf && gf - win_gf < 6;
                 if (now_slow && !slow) LOG("slow: %llu game frames in the last second, sampling GPU + guest threads", (unsigned long long)(gf - win_gf));
                 slow = now_slow, win_ms = ms, win_gf = gf;
             }

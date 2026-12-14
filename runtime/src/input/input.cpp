@@ -12,6 +12,10 @@ PadState gamepad() {
     std::lock_guard<std::mutex> l(g_lock);
     return g_pad;
 }
+uint32_t current_buttons() {
+    std::lock_guard<std::mutex> l(g_lock);
+    return g_pad.buttons;
+}
 void set_gamepad(const PadState& s) {
     std::lock_guard<std::mutex> l(g_lock);
     g_pad = s;

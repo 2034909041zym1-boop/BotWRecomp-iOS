@@ -3273,6 +3273,9 @@ static void _emitExportCode(LatteDecompilerShaderContext* shaderContext, LatteDe
     				src->addFmt("out.passPixelColor{} = as_type<{}>(", pixelColorOutputIndex, GetDataTypeStr(dataType));
     				_emitExportGPRReadCode(shaderContext, cfInstruction, LATTE_DECOMPILER_DTYPE_FLOAT, i);
     				src->add(");" _CRLF);
+					if (LatteDecompiler_GetFogColorTarget(shaderContext->shaderBaseHash) == pixelColorOutputIndex)
+						src->addFmt("out.passPixelColor{}.a = decltype(out.passPixelColor{}.a)(float(out.passPixelColor{}.a) * supportBuffer.fogScale);" _CRLF,
+							pixelColorOutputIndex, pixelColorOutputIndex, pixelColorOutputIndex);
 				}
 
 				if( cfInstruction->exportArrayBase+i >= 8 )

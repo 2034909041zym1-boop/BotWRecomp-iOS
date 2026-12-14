@@ -37,6 +37,7 @@ extern "C" void botw_record_gpu_time_us(uint64_t us);
 extern "C" void botw_record_frame_gen_present();
 extern float g_render_scale;
 extern std::atomic<int> g_metalfx_mode;
+extern std::atomic<int> g_clear_fog;
 std::atomic<uint32_t> g_last_render_passes{0};
 std::atomic<uint32_t> g_last_clears{0};
 std::atomic<uint32_t> g_last_cmd_bufs{0};
@@ -2502,6 +2503,10 @@ void MetalRenderer::BindStageResources(MTL::RenderCommandEncoder* renderCommandE
 			float coordScale[4];
 			LatteMRT::GetCurrentFragCoordScale(coordScale);
 			memcpy(GET_UNIFORM_DATA_PTR(shader->uniform.loc_fragCoordScale), coordScale, sizeof(float) * 2);
+		}
+		if (shader->uniform.loc_fogScale >= 0)
+		{
+			*GET_UNIFORM_DATA_PTR(shader->uniform.loc_fogScale) = g_clear_fog.load(std::memory_order_relaxed) != 0 ? 0.0f : 1.0f;
 		}
 		for (sint32 t = 0; t < LATTE_NUM_MAX_TEX_UNITS; t++)
 		{

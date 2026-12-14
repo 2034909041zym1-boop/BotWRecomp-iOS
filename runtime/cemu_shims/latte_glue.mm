@@ -253,29 +253,37 @@ void add_flip_request() {
 }
 extern "C" bool botw_is_background();
 extern "C" void botw_wait_while_background();
+extern "C" bool botw_menu_paused();
+extern "C" void botw_wait_while_menu_paused();
 
 void wait_for_flip() {
     {
         std::unique_lock<std::mutex> l(g_sync_lock);
-        if (!botw_is_background()) {
+        if (!botw_is_background() && !botw_menu_paused()) {
             if (flip_requests() == flips_executed()) return;
             g_flip_cv.wait_for(l, std::chrono::milliseconds(100),
-                               [&] { return flip_requests() == flips_executed() || botw_is_background(); });
+                               [&] { return flip_requests() == flips_executed() || botw_is_background() || botw_menu_paused(); });
         }
     }
     if (botw_is_background()) botw_wait_while_background();
+    if (botw_menu_paused()) botw_wait_while_menu_paused();
 }
 void wait_for_vsync() {
     {
         std::unique_lock<std::mutex> l(g_sync_lock);
-        if (!botw_is_background()) {
+        if (!botw_is_background() && !botw_menu_paused()) {
             uint64 v = g_vsync_count;
             g_vsync_cv.wait_for(l, std::chrono::milliseconds(100),
-                                [&] { return g_vsync_count != v || botw_is_background(); });
+                                [&] { return g_vsync_count != v || botw_is_background() || botw_menu_paused(); });
         }
     }
     if (botw_is_background()) {
         botw_wait_while_background();
+        std::lock_guard<std::mutex> l(g_sync_lock);
+        g_vsync_count++;
+    }
+    if (botw_menu_paused()) {
+        botw_wait_while_menu_paused();
         std::lock_guard<std::mutex> l(g_sync_lock);
         g_vsync_count++;
     }

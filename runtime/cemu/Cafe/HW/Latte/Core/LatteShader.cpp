@@ -737,6 +737,7 @@ static void InitUniformLayoutFromDecompiler(
         shader->uniform.loc_streamoutBufferBase[t] = offsets.offset_streamoutBufferBase[t];
     }
 
+    shader->uniform.loc_fogScale = offsets.offset_fogScale;
     shader->uniform.uniformRangeSize = offsets.offset_endOfBlock;
 }
 

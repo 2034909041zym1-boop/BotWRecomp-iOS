@@ -10,4 +10,5 @@ void init();  // safe to call more than once
 void push_tv(const int16_t* interleaved, int frames, int channels);
 int queued_frames();  // frames waiting in the host device queue (for pacing)
 void set_volume(float v);  // 0..1
+void set_menu_paused(bool paused);
 }  // namespace audio

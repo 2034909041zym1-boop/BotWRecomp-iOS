@@ -34,6 +34,22 @@ struct Settings {
     int aniso_4x = 0;      // 0 = native (up to 16x), 1 = cap anisotropic filtering at 4x (restart)
     int grass_lod = 0;     // 0 = native, 1 = low grass/tree LOD, 2 = very low grass/tree LOD (live)
     int metalfx = 0;       // 0 = auto (<1x scale), 1 = always on (including 1x -> screen), 2 = off
+    // Gameplay cheats & QoL (persisted across restarts)
+    int inf_durability = 0; // 1 = unbreakable weapons/bows/shields & Master Sword
+    int inf_stamina = 0;    // 1 = infinite stamina
+    int inf_hearts = 0;     // 1 = infinite hearts / invincibility
+    int inf_arrows = 0;     // 1 = infinite arrows
+    int inf_champions = 0;  // 1 = instant champion ability cooldown / infinite uses
+    int rain_climb = 0;     // 1 = no slip while climbing in rain
+    int master_cycle = 0;   // 1 = infinite fuel + spawn in all regions
+    int move_speed = 0;     // 0 = 1.0x, 1 = 1.5x, 2 = 2.0x
+    int moon_jump = 0;      // 1 = hold X (Jump) to fly upward
+    int one_hit_kill = 0;   // 1 = player attacks deal 99999 damage
+    int time_scale = 0;     // 0 = 1.0x, 1 = 0.5x, 2 = 0.25x
+    int clear_fog = 0;      // 1 = remove distant fog haze (live)
+    int pause_on_menu = 1;  // 1 = pause game simulation & audio when overlay menu opens
+    int inf_amiibo = 1;     // 1 = bypass daily Amiibo limit
+    int amiibo_index = 0;   // selected virtual Amiibo preset (0..13)
 };
 
 namespace settings {

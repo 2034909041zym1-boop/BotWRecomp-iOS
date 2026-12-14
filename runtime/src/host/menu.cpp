@@ -2,214 +2,485 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <mutex>
 
-#include "../input/input.h"
+#include "../game/cheats.h"
+#include "../misc/amiibo.h"
 #include "../settings.h"
+#include "soft_keyboard.h"
 
-extern float g_render_scale;  // main.cpp: the scale this run renders at
+extern "C" void botw_menu_notify_pause_changed();
 
 namespace menu {
 namespace {
-std::mutex g_lock;
-std::atomic<bool> g_open{false};
-int g_cursor = 0;
 
-enum RowId {
-    kFps, kFrameGen, kScale, kMetalFX, kAA, kFilter, kShadowHalf, kAniso4x, kGrassLod, kDisplay, kShowFps,
-    kGyro, kStickGyro, kRumble, kLayout, kTouch, kStickFixed, kLookSens, kLookAccel, kTouchAlpha, kMacroBtns,
-    kVolume, kClose, kRows
-};
-const float kScales[] = {0, 0.5f, 0.75f, 0.8f, 1, 1.5f, 2, 2.5f, 3};  // 0 = fit the display
-const float kLookSensValues[] = {1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 5.0f};
-const int kTouchAlphas[] = {25, 50, 75, 100};
-const char* kDisplays[] = {"原始 16:9 (黑边)", "全屏拉伸", "全屏填充 (裁剪)", "宽屏 hor+ (重启后生效)"};
-const char* kFilters[] = {"双线性 (Bilinear)", "双三次 (Bicubic)", "埃尔米特 (Hermite)", "邻近采样 (Nearest)"};
-const char* kAAModes[] = {"关闭 (原生)", "FXAA 抗锯齿", "FXAA + CAS 锐化", "CAS 锐化 (无模糊)"};
-const char* kShowFpsModes[] = {"关闭", "一档: 仅帧率", "二档: 帧率 + GPU状态"};
+std::mutex g_mu;
+bool g_open = false;
+int g_tab = kTabGfx;
+int g_subtab = 0;  // 0..5 categories, 6 = custom actor id
+int g_cursor[kTabCount] = {0, 0, 0, 0, 0};
+int g_item_mod = 0;
+int g_item_qty_idx = 1;  // default x50
+std::atomic<bool> g_scroll_req{false};
 
-std::string scale_text(float s) {
-    char b[64];
-    if (s <= 0) return "自动 (适配屏幕)";
-    snprintf(b, sizeof b, "%gx (%dx%d)", s, (int)lroundf(1280 * s), (int)lroundf(720 * s));
-    return b;
+float g_panel[4] = {0.05f, 0.07f, 0.95f, 0.93f};
+float g_close[4] = {0.07f, 0.84f, 0.22f, 0.91f};
+float g_px = -1, g_py = -1;
+bool g_pdown = false;
+float g_safe[4] = {0, 0, 0, 0};
+
+constexpr int kFps[] = {30, 40, 45, 60};
+int step_choice(int cur, const int* v, int n, int d) {
+    int i = 0;
+    for (int k = 1; k < n; k++)
+        if (abs(v[k] - cur) < abs(v[i] - cur)) i = k;
+    return v[(i + d + n) % n];
 }
 
-void step(Settings& s, int row, int dir) {
-    auto wrap = [](int v, int n) { return (v % n + n) % n; };
-    switch (row) {
-        case kFps: {
-            static constexpr int kFpsVals[] = {30, 40, 60};
-            int i = 0;
-            for (int k = 0; k < 3; k++)
-                if (kFpsVals[k] == s.fps) i = k;
-            s.fps = kFpsVals[wrap(i + dir, 3)];
-            break;
-        }
-        case kFrameGen: s.frame_gen = s.frame_gen ? 0 : 1; break;
-        case kScale: {
-            int i = 0;
-            for (int k = 0; k < (int)std::size(kScales); k++)
-                if (fabsf(kScales[k] - s.scale) < 0.01f) i = k;
-            s.scale = kScales[wrap(i + dir, (int)std::size(kScales))];
-            break;
-        }
-        case kMetalFX: s.metalfx = wrap(s.metalfx + dir, 3); break;
-        case kAA: s.aa = wrap(s.aa + dir, 4); break;
-        case kDisplay: s.display = wrap(s.display + dir, 4); break;
-        case kFilter: s.filter = wrap(s.filter + dir, 4); break;
-        case kShadowHalf: s.shadow_half = s.shadow_half ? 0 : 1; break;
-        case kAniso4x: s.aniso_4x = s.aniso_4x ? 0 : 1; break;
-        case kGrassLod: s.grass_lod = wrap(s.grass_lod + dir, 3); break;
-        case kGyro: s.gyro = !s.gyro; break;
-        case kStickGyro: input::set_stick_gyro(!input::stick_gyro_enabled()); break;
-        case kRumble: s.rumble = !s.rumble; break;
-        case kLayout: s.layout = !s.layout; break;
-        case kTouch: s.touch = wrap(s.touch + dir, 3), s.touch_hidden = false; break;
-        case kStickFixed: s.stick_fixed = s.stick_fixed ? 0 : 1; break;
-        case kLookSens: {
-            int i = 2;
-            for (int k = 0; k < (int)std::size(kLookSensValues); k++)
-                if (fabsf(kLookSensValues[k] - s.look_sens) < 0.05f) i = k;
-            s.look_sens = kLookSensValues[wrap(i + dir, (int)std::size(kLookSensValues))];
-            break;
-        }
-        case kLookAccel: s.look_accel = s.look_accel ? 0 : 1; break;
-        case kTouchAlpha: {
-            int i = 2;
-            for (int k = 0; k < (int)std::size(kTouchAlphas); k++)
-                if (kTouchAlphas[k] == s.touch_alpha) i = k;
-            s.touch_alpha = kTouchAlphas[wrap(i + dir, (int)std::size(kTouchAlphas))];
-            break;
-        }
-        case kMacroBtns: s.macro_btns = s.macro_btns ? 0 : 1; break;
-        case kShowFps: s.show_fps = wrap(s.show_fps + dir, 3); break;
-        case kVolume: s.volume = std::clamp(s.volume + dir * 10, 0, 100); break;
+int qty_from_idx(int q) {
+    if (q == 0) return 10;
+    if (q == 2) return 99;
+    return 50;
+}
+
+std::vector<Row> build_rows_for_tab(int tab, const Settings& s) {
+    std::vector<Row> r;
+    auto yn = [](int v) -> const char* { return v ? "开启" : "关闭"; };
+    char buf[64];
+
+    if (tab == kTabGfx) {
+        int fps_idx = 3;
+        for (int i = 0; i < 4; i++)
+            if (kFps[i] == s.fps) fps_idx = i;
+        snprintf(buf, sizeof(buf), "%d FPS", s.fps);
+        Row row_fps{"帧率上限", buf, "控制游戏主逻辑与渲染目标帧率", Row::kSegmented, s.fps >= 60, false, fps_idx, 4,
+                    {"30", "40", "45", "60"}};
+        r.push_back(row_fps);
+
+        snprintf(buf, sizeof(buf), "%.1fx", s.scale);
+        r.push_back({"渲染分辨率", buf, "0.8x~1.0x 在手机上兼顾清晰与续航", Row::kStepper, false, false, 0, 0, {}});
+
+        const char* mfx_names[] = {"自动", "始终", "关闭"};
+        r.push_back({"MetalFX 超分", mfx_names[std::clamp(s.metalfx, 0, 2)], "低分辨率渲染时硬件锐化放大", Row::kSegmented,
+                     s.metalfx != 2, false, std::clamp(s.metalfx, 0, 2), 3, {"自动", "始终", "关闭"}});
+
+        r.push_back({"2x 帧生成", yn(s.frame_gen), "实验性光流插帧（仅全屏生效）", Row::kToggle, s.frame_gen != 0, false, 0, 0, {}});
+
+        r.push_back({"清除远景雾", yn(s.clear_fog), "消除远山及火山区域的雾霾感", Row::kToggle, s.clear_fog != 0, false, 0, 0, {}});
+
+        r.push_back({"草地 / 植被 LOD", s.grass_lod == 0 ? "原生" : s.grass_lod == 1 ? "低" : "极低",
+                     "降低远景草丛密度以提升帧率", Row::kSegmented, s.grass_lod > 0, false,
+                     std::clamp(s.grass_lod, 0, 2), 3, {"原生", "低", "极低"}});
+
+        r.push_back({"画面比例", s.display == 0 ? "全面屏" : s.display == 1 ? "16:9" : "拉伸",
+                     "全面屏 Hor+ 适配刘海屏横屏", Row::kSegmented, s.display == 0, false,
+                     std::clamp(s.display, 0, 2), 3, {"全面屏", "16:9", "拉伸"}});
+
+        const char* aa_names[] = {"关闭", "FXAA", "FXAA+CAS", "CAS 锐化"};
+        r.push_back({"抗锯齿与锐化", aa_names[std::clamp(s.aa, 0, 3)], "画面后处理平滑或锐化", Row::kSegmented,
+                     s.aa != 0, false, std::clamp(s.aa, 0, 3), 4, {"关闭", "FXAA", "双开", "CAS"}});
+
+        r.push_back({"缩放过滤", s.filter ? "邻近" : "线性", "画面输出采样方式", Row::kToggle, s.filter == 0, false, 0, 0, {}});
+
+        r.push_back({"半分辨率阴影", yn(s.shadow_half), "阴影贴图减半，显著降低发热", Row::kToggle, s.shadow_half != 0, true, 0, 0, {}});
+
+        r.push_back({"4x 各向异性过滤", s.aniso_4x ? "4x 限制" : "原生", "减少远景地面采样带宽消耗", Row::kToggle, s.aniso_4x != 0, true, 0, 0, {}});
+
+        r.push_back({"显示性能 HUD", yn(s.show_fps), "角落显示 FPS、渲染分辨率与温控", Row::kToggle, s.show_fps != 0, false, 0, 0, {}});
+    } else if (tab == kTabControls) {
+        r.push_back({"开菜单暂停游戏", yn(s.pause_on_menu), "打开控制台时冻结角色与音效", Row::kToggle, s.pause_on_menu != 0, false, 0, 0, {}});
+
+        snprintf(buf, sizeof(buf), "%d%%", s.volume);
+        r.push_back({"主音量", buf, "调整游戏全局音频输出大小", Row::kStepper, false, false, 0, 0, {}});
+
+        r.push_back({"体感陀螺仪", yn(s.gyro), "用于弓箭瞄准与神庙机关旋转", Row::kToggle, s.gyro != 0, false, 0, 0, {}});
+        r.push_back({"手柄震动反馈", yn(s.rumble), "攻击、受击及环境互动震动", Row::kToggle, s.rumble != 0, false, 0, 0, {}});
+        r.push_back({"按键确认布局", s.layout ? "Xbox (下方确认)" : "任天堂 (右侧确认)", "切换手柄与屏幕键位布局", Row::kToggle, s.layout != 0, false, 0, 0, {}});
+
+        const char* tmodes[] = {"自动", "显示", "隐藏"};
+        r.push_back({"屏幕虚拟按键", tmodes[std::clamp(s.touch, 0, 2)], "自动模式下连入手柄将自动隐藏", Row::kSegmented,
+                     s.touch != 2, false, std::clamp(s.touch, 0, 2), 3, {"自动", "显示", "隐藏"}});
+        r.push_back({"隐藏非核心按钮", yn(s.touch_hidden), "仅保留菜单呼出按钮", Row::kToggle, s.touch_hidden != 0, false, 0, 0, {}});
+        r.push_back({"固定左摇杆位置", yn(s.stick_fixed), "关闭则在按压处动态生成摇杆中心", Row::kToggle, s.stick_fixed != 0, false, 0, 0, {}});
+
+        snprintf(buf, sizeof(buf), "%.1fx", s.look_sens);
+        r.push_back({"右半屏视角灵敏度", buf, "滑动屏幕旋转视角的速度倍率", Row::kStepper, false, false, 0, 0, {}});
+        r.push_back({"视角滑动加速", yn(s.look_accel), "快速滑动时非线性放大转角", Row::kToggle, s.look_accel != 0, false, 0, 0, {}});
+
+        snprintf(buf, sizeof(buf), "%d%%", s.touch_alpha);
+        r.push_back({"虚拟按键透明度", buf, "调节屏幕虚拟按键的不透明度", Row::kStepper, false, false, 0, 0, {}});
+        r.push_back({"快捷风弹按钮 (WB)", yn(s.macro_btns), "屏幕显示一键风弹触发宏按钮", Row::kToggle, s.macro_btns != 0, false, 0, 0, {}});
+    } else if (tab == kTabCheats) {
+        r.push_back({"武器无限耐久", yn(s.inf_durability), "武器/弓箭/盾牌与大师剑不损坏", Row::kToggle, s.inf_durability != 0, false, 0, 0, {}});
+        r.push_back({"无限精力", yn(s.inf_stamina), "攀爬、冲刺与林克时间不扣精力", Row::kToggle, s.inf_stamina != 0, false, 0, 0, {}});
+        r.push_back({"无限生命 / 无敌", yn(s.inf_hearts), "锁血至当前心心上限", Row::kToggle, s.inf_hearts != 0, false, 0, 0, {}});
+        r.push_back({"无限箭矢", yn(s.inf_arrows), "射出各类箭矢时不减少库存", Row::kToggle, s.inf_arrows != 0, false, 0, 0, {}});
+        r.push_back({"英杰技能无冷却", yn(s.inf_champions), "米法/达尔克尔/力巴尔/乌尔波扎无限次数", Row::kToggle, s.inf_champions != 0, false, 0, 0, {}});
+        r.push_back({"雨天攀爬防滑", yn(s.rain_climb), "下雨湿滑岩壁绝不打滑坠落", Row::kToggle, s.rain_climb != 0, false, 0, 0, {}});
+        r.push_back({"大师摩托强化", yn(s.master_cycle), "燃料无限且全地区(含沙漠)可召唤", Row::kToggle, s.master_cycle != 0, false, 0, 0, {}});
+        r.push_back({"一击必杀", yn(s.one_hit_kill), "仅林克的近战与弓箭攻击伤害 99999", Row::kToggle, s.one_hit_kill != 0, false, 0, 0, {}});
+        r.push_back({"月步飞行", yn(s.moon_jump), "长按跳跃键 X 持续凌空升起", Row::kToggle, s.moon_jump != 0, false, 0, 0, {}});
+
+        r.push_back({"移动速度倍率", s.move_speed == 0 ? "1.0x" : s.move_speed == 1 ? "1.5x" : "2.0x",
+                     "奔跑与滑翔伞水平移动加速", Row::kSegmented, s.move_speed > 0, false,
+                     std::clamp(s.move_speed, 0, 2), 3, {"1.0x", "1.5x", "2.0x"}});
+        r.push_back({"昼夜时间流逝", s.time_scale == 0 ? "1.0x" : s.time_scale == 1 ? "0.5x" : "0.25x",
+                     "放缓游戏内昼夜交替速度", Row::kSegmented, s.time_scale > 0, false,
+                     std::clamp(s.time_scale, 0, 2), 3, {"1.0x", "0.5x", "0.25x"}});
+
+        // Quick actions appended at bottom (indices 11..16)
+        r.push_back({"卢比 +1万", "+10,000", "立即增加一万卢比", Row::kAction, false, false, 0, 0, {}});
+        r.push_back({"卢比拉满", "999,999", "直接设为最大卢比上限", Row::kAction, false, false, 0, 0, {}});
+        r.push_back({"一键回满", "HP+精力", "瞬间恢复满血满精力", Row::kAction, false, false, 0, 0, {}});
+        r.push_back({"克洛格果实 +50", "+50", "背包直接增加 50 个克洛格果实", Row::kAction, false, false, 0, 0, {}});
+        r.push_back({"克服之证 +4", "+4", "背包直接增加 4 个克服之证", Row::kAction, false, false, 0, 0, {}});
+        r.push_back({"强制晴天", "晴朗", "立即驱散雨雪暴风恢复晴天", Row::kAction, false, false, 0, 0, {}});
     }
+    return r;
 }
+
+int item_count_for_tab(int tab, int subtab) {
+    if (tab == kTabGfx) return 12;
+    if (tab == kTabControls) return 12;
+    if (tab == kTabCheats) return 17;
+    if (tab == kTabItems) return subtab == 6 ? 1 : cheats::item_count_in_category(subtab);
+    if (tab == kTabAmiibo) return amiibo::count();
+    return 0;
+}
+
+void apply_row_edit(int tab, int index, int dir) {
+    Settings s = settings::get();
+    bool pause_changed = false;
+
+    if (tab == kTabGfx) {
+        switch (index) {
+        case 0:
+            if (dir >= 100) s.fps = kFps[std::clamp(dir - 100, 0, 3)];
+            else s.fps = step_choice(s.fps, kFps, 4, dir == 0 ? 1 : dir);
+            break;
+        case 1: {
+            int pct = (int)(s.scale * 10.f + 0.5f) + (dir < 0 ? -1 : 1);
+            if (pct > 15) pct = 6;
+            else if (pct < 6) pct = 15;
+            s.scale = pct / 10.f;
+            break;
+        }
+        case 2: s.metalfx = (dir >= 100) ? std::clamp(dir - 100, 0, 2) : (s.metalfx + (dir == 0 ? 1 : dir) + 3) % 3; break;
+        case 3: s.frame_gen = s.frame_gen ? 0 : 1; break;
+        case 4: s.clear_fog = s.clear_fog ? 0 : 1; break;
+        case 5: s.grass_lod = (dir >= 100) ? std::clamp(dir - 100, 0, 2) : (s.grass_lod + (dir == 0 ? 1 : dir) + 3) % 3; break;
+        case 6: s.display = (dir >= 100) ? std::clamp(dir - 100, 0, 2) : (s.display + (dir == 0 ? 1 : dir) + 3) % 3; break;
+        case 7: s.aa = (dir >= 100) ? std::clamp(dir - 100, 0, 3) : (s.aa + (dir == 0 ? 1 : dir) + 4) % 4; break;
+        case 8: s.filter = s.filter ? 0 : 1; break;
+        case 9: s.shadow_half = s.shadow_half ? 0 : 1; break;
+        case 10: s.aniso_4x = s.aniso_4x ? 0 : 1; break;
+        case 11: s.show_fps = s.show_fps ? 0 : 1; break;
+        default: break;
+        }
+    } else if (tab == kTabControls) {
+        switch (index) {
+        case 0: s.pause_on_menu = s.pause_on_menu ? 0 : 1; pause_changed = true; break;
+        case 1: s.volume = std::clamp(s.volume + (dir < 0 ? -10 : 10), 0, 100); break;
+        case 2: s.gyro = s.gyro ? 0 : 1; break;
+        case 3: s.rumble = s.rumble ? 0 : 1; break;
+        case 4: s.layout = s.layout ? 0 : 1; break;
+        case 5: s.touch = (dir >= 100) ? std::clamp(dir - 100, 0, 2) : (s.touch + (dir == 0 ? 1 : dir) + 3) % 3; break;
+        case 6: s.touch_hidden = s.touch_hidden ? 0 : 1; break;
+        case 7: s.stick_fixed = s.stick_fixed ? 0 : 1; break;
+        case 8: {
+            int p = std::clamp((int)(s.look_sens * 10.f + 0.5f) + (dir < 0 ? -2 : 2), 6, 30);
+            s.look_sens = p / 10.f;
+            break;
+        }
+        case 9: s.look_accel = s.look_accel ? 0 : 1; break;
+        case 10: s.touch_alpha = std::clamp(s.touch_alpha + (dir < 0 ? -15 : 15), 25, 100); break;
+        case 11: s.macro_btns = s.macro_btns ? 0 : 1; break;
+        default: break;
+        }
+    } else if (tab == kTabCheats) {
+        switch (index) {
+        case 0: s.inf_durability = s.inf_durability ? 0 : 1; break;
+        case 1: s.inf_stamina = s.inf_stamina ? 0 : 1; break;
+        case 2: s.inf_hearts = s.inf_hearts ? 0 : 1; break;
+        case 3: s.inf_arrows = s.inf_arrows ? 0 : 1; break;
+        case 4: s.inf_champions = s.inf_champions ? 0 : 1; break;
+        case 5: s.rain_climb = s.rain_climb ? 0 : 1; break;
+        case 6: s.master_cycle = s.master_cycle ? 0 : 1; break;
+        case 7: s.one_hit_kill = s.one_hit_kill ? 0 : 1; break;
+        case 8: s.moon_jump = s.moon_jump ? 0 : 1; break;
+        case 9: s.move_speed = (dir >= 100) ? std::clamp(dir - 100, 0, 2) : (s.move_speed + (dir == 0 ? 1 : dir) + 3) % 3; break;
+        case 10: s.time_scale = (dir >= 100) ? std::clamp(dir - 100, 0, 2) : (s.time_scale + (dir == 0 ? 1 : dir) + 3) % 3; break;
+        case 11: cheats::queue_add_rupees(10000, false); return;
+        case 12: cheats::queue_add_rupees(0, true); return;
+        case 13: cheats::queue_full_heal(); return;
+        case 14: cheats::queue_add_korok(50); return;
+        case 15: cheats::queue_add_spirit_orbs(4); return;
+        case 16: cheats::queue_clear_weather(); return;
+        default: break;
+        }
+    }
+    settings::set(s);
+    if (pause_changed) botw_menu_notify_pause_changed();
+}
+
 }  // namespace
 
-std::atomic<float> g_px{-1}, g_py{-1};
-std::atomic<bool> g_pdown{false};
-void pointer(float x, float y, bool down) {
-    g_px = x;
-    g_py = y;
-    g_pdown = down;
-}
-void pointer_state(float* x, float* y, bool* down) {
-    *x = g_px;
-    *y = g_py;
-    *down = g_pdown;
-}
-
-std::atomic<float> g_safe[4] = {0, 0, 0, 0};
-void set_safe_area(float l, float t, float r, float b) {
-    g_safe[0] = l, g_safe[1] = t, g_safe[2] = r, g_safe[3] = b;
-}
-void safe_area(float* l, float* t, float* r, float* b) {
-    *l = g_safe[0], *t = g_safe[1], *r = g_safe[2], *b = g_safe[3];
-}
-
-std::atomic<float> g_panel[4] = {0, 0, 0, 0}, g_xbtn[4] = {0, 0, 0, 0};
-void set_rects(const float p[4], const float x[4]) {
-    for (int i = 0; i < 4; i++) g_panel[i] = p[i], g_xbtn[i] = x[i];
-}
-void rects(float p[4], float x[4]) {
-    for (int i = 0; i < 4; i++) p[i] = g_panel[i], x[i] = g_xbtn[i];
-}
-bool touch_close(float x, float y) {
-    const float slop = 0.04f;  // the X is small for a thumb
-    bool outside = x < g_panel[0] || y < g_panel[1] || x > g_panel[2] || y > g_panel[3];
-    bool on_x = x > g_xbtn[0] - slop && y > g_xbtn[1] - slop && x < g_xbtn[2] + slop && y < g_xbtn[3] + slop;
-    if (!g_open || !(outside || on_x)) return false;
-    close();
-    return true;
-}
-
-bool is_open() { return g_open; }
-void toggle() { g_open = !g_open; }
-void close() { g_open = false; }
-
-void move(int dy) {
-    std::lock_guard<std::mutex> l(g_lock);
-    g_cursor = (g_cursor + dy + kRows) % kRows;
-}
-
-void change(int dir) {
-    int row;
+void toggle() {
     {
-        std::lock_guard<std::mutex> l(g_lock);
-        row = g_cursor;
+        std::lock_guard<std::mutex> l(g_mu);
+        g_open = !g_open;
     }
-    if (row == kClose) return;
-    Settings s = settings::get();
-    step(s, row, dir);
-    settings::set(s);
+    botw_menu_notify_pause_changed();
+}
+
+void close() {
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        g_open = false;
+    }
+    botw_menu_notify_pause_changed();
+}
+
+bool is_open() {
+    std::lock_guard<std::mutex> l(g_mu);
+    return g_open;
+}
+
+void move(int delta) {
+    std::lock_guard<std::mutex> l(g_mu);
+    int n = item_count_for_tab(g_tab, g_subtab);
+    if (n <= 0) return;
+    int step = (g_tab == kTabItems || g_tab == kTabAmiibo) ? delta * 2 : delta;
+    g_cursor[g_tab] = (g_cursor[g_tab] + step % n + n) % n;
+    g_scroll_req.store(true, std::memory_order_relaxed);
+}
+
+void change(int delta) {
+    int t = 0, cur = 0;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        t = g_tab;
+        if (t == kTabItems || t == kTabAmiibo) {
+            int n = item_count_for_tab(t, g_subtab);
+            if (n > 0) g_cursor[t] = (g_cursor[t] + delta + n) % n;
+            g_scroll_req.store(true, std::memory_order_relaxed);
+            return;
+        }
+        cur = g_cursor[t];
+    }
+    apply_row_edit(t, cur, delta);
 }
 
 void activate() {
-    int row;
+    int t = 0, st = 0, cur = 0;
     {
-        std::lock_guard<std::mutex> l(g_lock);
-        row = g_cursor;
+        std::lock_guard<std::mutex> l(g_mu);
+        t = g_tab;
+        st = g_subtab;
+        cur = g_cursor[t];
     }
-    if (row == kClose) close();
-    else change(+1);
+    if (t == kTabItems) {
+        if (st == 6) open_custom_item_keyboard();
+        else trigger_item_card(cur);
+    } else if (t == kTabAmiibo) {
+        trigger_amiibo_card(cur);
+    } else {
+        apply_row_edit(t, cur, 0);
+    }
 }
 
-void click(int row, int dir) {
-    if (row < 0 || row >= kRows) return;
-    {
-        std::lock_guard<std::mutex> l(g_lock);
-        g_cursor = row;
+int tab() {
+    std::lock_guard<std::mutex> l(g_mu);
+    return g_tab;
+}
+
+void set_tab(int t) {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_tab = std::clamp(t, 0, kTabCount - 1);
+    int n = item_count_for_tab(g_tab, g_subtab);
+    if (n > 0 && g_cursor[g_tab] >= n) g_cursor[g_tab] = 0;
+    g_scroll_req.store(true, std::memory_order_relaxed);
+}
+
+void switch_tab(int delta) {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_tab = (g_tab + delta + kTabCount) % kTabCount;
+    int n = item_count_for_tab(g_tab, g_subtab);
+    if (n > 0 && g_cursor[g_tab] >= n) g_cursor[g_tab] = 0;
+    g_scroll_req.store(true, std::memory_order_relaxed);
+}
+
+int subtab() {
+    std::lock_guard<std::mutex> l(g_mu);
+    return g_subtab;
+}
+
+void set_subtab(int st) {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_subtab = std::clamp(st, 0, 6);
+    g_cursor[kTabItems] = 0;
+    g_scroll_req.store(true, std::memory_order_relaxed);
+}
+
+void switch_subtab(int delta) {
+    std::lock_guard<std::mutex> l(g_mu);
+    if (g_tab == kTabItems) {
+        g_subtab = (g_subtab + delta + 7) % 7;
+        g_cursor[kTabItems] = 0;
+    } else {
+        g_tab = (g_tab + delta + kTabCount) % kTabCount;
     }
-    if (dir == 0) activate();
-    else change(dir);
+    g_scroll_req.store(true, std::memory_order_relaxed);
+}
+
+int item_mod() {
+    std::lock_guard<std::mutex> l(g_mu);
+    return g_item_mod;
+}
+void set_item_mod(int m) {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_item_mod = std::clamp(m, 0, 3);
+}
+int item_qty_idx() {
+    std::lock_guard<std::mutex> l(g_mu);
+    return g_item_qty_idx;
+}
+void set_item_qty_idx(int q) {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_item_qty_idx = std::clamp(q, 0, 2);
+}
+int item_qty_value() {
+    std::lock_guard<std::mutex> l(g_mu);
+    return qty_from_idx(g_item_qty_idx);
+}
+
+void apply_gfx_preset(int preset_idx) {
+    Settings s = settings::get();
+    if (preset_idx == 0) {  // 省电续航
+        s.fps = 30;
+        s.scale = 0.8f;
+        s.metalfx = 0;
+        s.frame_gen = 0;
+        s.grass_lod = 1;
+        cheats::push_toast("已应用预设：省电续航 (30帧)");
+    } else if (preset_idx == 1) {  // 均衡体验
+        s.fps = 60;
+        s.scale = 1.0f;
+        s.metalfx = 0;
+        s.frame_gen = 0;
+        s.grass_lod = 0;
+        cheats::push_toast("已应用预设：均衡畅玩 (60帧)");
+    } else {  // 极清画质
+        s.fps = 60;
+        s.scale = 1.0f;
+        s.metalfx = 1;
+        s.clear_fog = 1;
+        s.grass_lod = 0;
+        s.aa = 2;
+        cheats::push_toast("已应用预设：极清通透画质");
+    }
+    settings::set(s);
+}
+
+void click(int index, int dir) {
+    int t = 0;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        t = g_tab;
+        g_cursor[t] = index;
+    }
+    apply_row_edit(t, index, dir);
+}
+
+void trigger_item_card(int card_pos) {
+    int st = 0, mod = 0, q = 50;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        st = g_subtab;
+        mod = g_item_mod;
+        q = qty_from_idx(g_item_qty_idx);
+        g_cursor[kTabItems] = card_pos;
+    }
+    int catalog_idx = cheats::item_index_in_category(st, card_pos);
+    if (catalog_idx < 0) return;
+    const auto& it = cheats::item_at(catalog_idx);
+    int val = (st == 3 || st == 5) ? q : it.default_val;
+    cheats::queue_spawn_item(it.name, it.actor_id, val, it.category, it.is_weapon ? mod : 0);
+}
+
+void trigger_amiibo_card(int amiibo_idx) {
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        g_cursor[kTabAmiibo] = amiibo_idx;
+    }
+    Settings s = settings::get();
+    s.amiibo_index = std::clamp(amiibo_idx, 0, amiibo::count() - 1);
+    settings::set(s);
+    amiibo::trigger_scan(s.amiibo_index);
+    cheats::push_toast(std::string("已模拟刷取: ") + amiibo::preset(s.amiibo_index).name + "（关闭菜单即可掉落）");
+}
+
+void open_custom_item_keyboard() {
+    swkbd_ui_show("Weapon_Sword_070", 48);
+}
+
+bool consume_scroll_request() {
+    return g_scroll_req.exchange(false, std::memory_order_relaxed);
 }
 
 View view() {
+    std::lock_guard<std::mutex> l(g_mu);
+    Settings s = settings::get();
     View v;
     v.open = g_open;
-    {
-        std::lock_guard<std::mutex> l(g_lock);
-        v.cursor = g_cursor;
-    }
-    Settings s = settings::get();
-    char b[128];
-    v.rows.resize(kRows);
-    const char* fps_label = (s.fps >= 60) ? "60 帧 (高负载)" : (s.fps >= 40 ? "40 帧 (均衡/配插帧80)" : "30 帧 (流畅省电)");
-    v.rows[kFps] = {"帧率模式", fps_label, false, "画质与性能"};
-    v.rows[kFrameGen] = {"帧生成 (实验性)", s.frame_gen ? "2x 光流插帧 (建议配30帧)" : "关闭"};
-    v.rows[kScale] = {"渲染分辨率", scale_text(s.scale)};
-    static const char* kMetalFxModes[] = {"自动 (<1x开启)", "全局开启 (含1x)", "关闭"};
-    v.rows[kMetalFX] = {"MetalFX 超分", kMetalFxModes[std::clamp(s.metalfx, 0, 2)]};
-    v.rows[kAA] = {"抗锯齿", kAAModes[std::clamp(s.aa, 0, 3)]};
-    v.rows[kFilter] = {"缩放滤镜", s.aa > 0 ? "由抗锯齿接管" : kFilters[std::clamp(s.filter, 0, 3)]};
-    v.rows[kShadowHalf] = {"阴影分辨率", s.shadow_half ? "50% 省电 (重启生效)" : "原生 100%"};
-    v.rows[kAniso4x] = {"各向异性过滤", s.aniso_4x ? "限制 4x 省电 (重启生效)" : "原生 (最高16x)"};
-    static const char* kGrassLodModes[] = {"原生 (默认)", "低密度 (省电)", "极低密度 (最省电)"};
-    v.rows[kGrassLod] = {"草地与远景LOD", kGrassLodModes[std::clamp(s.grass_lod, 0, 2)]};
-    v.rows[kDisplay] = {"画面比例", kDisplays[std::clamp(s.display, 0, 3)]};
-    v.rows[kShowFps] = {"性能角标", kShowFpsModes[std::clamp(s.show_fps, 0, 2)]};
-    v.rows[kGyro] = {"体感瞄准", s.gyro ? "开启" : "关闭", false, "操控与音频"};
-    v.rows[kStickGyro] = {"摇杆模拟陀螺仪", input::stick_gyro_enabled() ? "开启 (右摇杆, RB+R3切换)" : "关闭 (RB+R3切换)"};
-    v.rows[kRumble] = {"手柄震动", s.rumble ? "开启" : "关闭"};
-    v.rows[kLayout] = {"按键布局", s.layout ? "Xbox (A在下)" : "任天堂 (A在右)"};
-    v.rows[kTouch] = {"虚拟按键", s.touch == 1 ? "常开" : s.touch == 2 ? "关闭" : "自动 (连手柄隐藏)"};
-    v.rows[kStickFixed] = {"左摇杆模式", s.stick_fixed ? "落点定心 (推荐)" : "持续跟随"};
-    snprintf(b, sizeof b, "%gx", s.look_sens);
-    v.rows[kLookSens] = {"视角灵敏度", b};
-    v.rows[kLookAccel] = {"视角非线性加速", s.look_accel ? "开启 (慢稳快甩)" : "关闭 (线性)"};
-    snprintf(b, sizeof b, "%d%%", s.touch_alpha);
-    v.rows[kTouchAlpha] = {"按键透明度", b};
-    v.rows[kMacroBtns] = {"快捷宏按钮", s.macro_btns ? "显示 (一键风弹, 手柄LB+RB)" : "隐藏 (手柄仍可用LB+RB)"};
-    snprintf(b, sizeof b, "%d%%", s.volume);
-    v.rows[kVolume] = {"游戏音量", b};
-    v.rows[kClose] = {"关闭设置菜单", "", true};
-    snprintf(b, sizeof b, "当前以 %gx 渲染  ·  分辨率与宽屏 hor+ 改动将在重启后生效，其余选项实时生效", g_render_scale);
-    v.note = b;
+    v.tab = g_tab;
+    v.subtab = g_subtab;
+    v.cursor = g_cursor[g_tab];
+    v.item_mod = g_item_mod;
+    v.item_qty_idx = g_item_qty_idx;
+    v.rows = build_rows_for_tab(g_tab, s);
     return v;
 }
+
+void set_rects(const float panel[4], const float close_btn[4]) {
+    std::lock_guard<std::mutex> l(g_mu);
+    memcpy(g_panel, panel, sizeof(g_panel));
+    memcpy(g_close, close_btn, sizeof(g_close));
+}
+void rects(float panel[4], float close_btn[4]) {
+    std::lock_guard<std::mutex> l(g_mu);
+    memcpy(panel, g_panel, sizeof(g_panel));
+    memcpy(close_btn, g_close, sizeof(g_close));
+}
+bool touch_close(float nx, float ny) {
+    std::lock_guard<std::mutex> l(g_mu);
+    if (!g_open) return false;
+    bool outside = nx < g_panel[0] || nx > g_panel[2] || ny < g_panel[1] || ny > g_panel[3];
+    bool on_x = nx >= g_close[0] && nx <= g_close[2] && ny >= g_close[1] && ny <= g_close[3];
+    if (!outside && !on_x) return false;
+    g_open = false;
+    botw_menu_notify_pause_changed();
+    return true;
+}
+
+void pointer(float x, float y, bool down) {
+    std::lock_guard<std::mutex> l(g_mu);
+    g_px = x, g_py = y, g_pdown = down;
+}
+void pointer_state(float* x, float* y, bool* down) {
+    std::lock_guard<std::mutex> l(g_mu);
+    *x = g_px, *y = g_py, *down = g_pdown;
+}
+void set_safe_area(float l, float t, float r, float b) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    g_safe[0] = l, g_safe[1] = t, g_safe[2] = r, g_safe[3] = b;
+}
+void safe_area(float* l, float* t, float* r, float* b) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    *l = g_safe[0], *t = g_safe[1], *r = g_safe[2], *b = g_safe[3];
+}
+
 }  // namespace menu

@@ -192,6 +192,15 @@ uint32 LatteCP_readU32Deprc()
 		LatteTiming_HandleTimedVsync();
 		LatteAsyncCommands_checkAndExecute();
 #ifdef BOTWRECOMP
+		extern "C" bool botw_menu_paused();
+		if (botw_menu_paused())
+		{
+			extern void LatteRenderTarget_PresentMenuPausedFrame();
+			LatteRenderTarget_PresentMenuPausedFrame();
+			std::this_thread::sleep_for(std::chrono::milliseconds(16));
+			performanceMonitor.gpuTime_idleTime.endMeasuring();
+			continue;
+		}
 		// sleep until the next submission instead of spinning: spinning kept a core busy (~20% of this
 		// thread in yield), which on a phone's two performance cores costs the game thread and heat
 		TCL::TCLGPUWaitForWork(500);

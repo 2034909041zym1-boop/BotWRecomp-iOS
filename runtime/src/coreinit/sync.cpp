@@ -99,20 +99,23 @@ HLE_EXPORT(coreinit, __ghs_mtx_lock) { mutex_lock(ARG(0)); }
 HLE_EXPORT(coreinit, __ghs_mtx_unlock) { mutex_unlock(ARG(0)); }
 
 // ---- events: +0x0C value, +0x20 mode (0 manual reset, 1 auto reset) ----------------------
-HLE_EXPORT(coreinit, OSInitEvent) {
-    uint32_t e = ARG(0);
+namespace coreinit {
+void init_event(uint32_t e, int initial, int mode) {
     memset(mem::host(e), 0, 0x24);
     mem::w32(e, 0x65566E54);  // 'eVnT'
-    mem::w32(e + 0x0C, ARG(1));
-    mem::w32(e + 0x20, ARG(2));
+    mem::w32(e + 0x0C, initial);
+    mem::w32(e + 0x20, mode);
 }
-HLE_EXPORT(coreinit, OSSignalEvent) {
-    uint32_t e = ARG(0);
+void signal_event(uint32_t e) {
     std::lock_guard<std::mutex> l(g_klock);
     mem::w32(e + 0x0C, 1);
     if (mem::r32(e + 0x20) == 1) cv(e).notify_one();
     else cv(e).notify_all();
 }
+}  // namespace coreinit
+
+HLE_EXPORT(coreinit, OSInitEvent) { coreinit::init_event(ARG(0), ARG(1), ARG(2)); }
+HLE_EXPORT(coreinit, OSSignalEvent) { coreinit::signal_event(ARG(0)); }
 HLE_EXPORT(coreinit, OSResetEvent) {
     std::lock_guard<std::mutex> l(g_klock);
     mem::w32(ARG(0) + 0x0C, 0);
