@@ -18,7 +18,7 @@ namespace menu {
 namespace {
 
 std::mutex g_mu;
-bool g_open = false;
+std::atomic<bool> g_open{false};
 int g_tab = kTabGfx;
 int g_subtab = 0;  // 0..5 categories, 6 = custom actor id
 int g_cursor[kTabCount] = {0, 0, 0, 0, 0};
@@ -30,6 +30,8 @@ float g_panel[4] = {0.05f, 0.07f, 0.95f, 0.93f};
 float g_close[4] = {0.07f, 0.84f, 0.22f, 0.91f};
 float g_px = -1, g_py = -1;
 bool g_pdown = false;
+bool g_pdown_latched = false;
+float g_pdown_x = -1, g_pdown_y = -1;
 float g_safe[4] = {0, 0, 0, 0};
 
 constexpr int kFps[] = {30, 40, 45, 60};
@@ -61,7 +63,7 @@ std::vector<Row> build_rows_for_tab(int tab, const Settings& s) {
         r.push_back(row_fps);
 
         snprintf(buf, sizeof(buf), "%.1fx", s.scale);
-        r.push_back({"渲染分辨率", buf, "0.8x~1.0x 在手机上兼顾清晰与续航", Row::kStepper, false, false, 0, 0, {}});
+        r.push_back({"渲染分辨率", buf, "0.8x~1.0x 在手机上兼顾清晰与续航", Row::kStepper, false, true, 0, 0, {}});
 
         const char* mfx_names[] = {"自动", "始终", "关闭"};
         r.push_back({"MetalFX 超分", mfx_names[std::clamp(s.metalfx, 0, 2)], "低分辨率渲染时硬件锐化放大", Row::kSegmented,
@@ -75,21 +77,26 @@ std::vector<Row> build_rows_for_tab(int tab, const Settings& s) {
                      "降低远景草丛密度以提升帧率", Row::kSegmented, s.grass_lod > 0, false,
                      std::clamp(s.grass_lod, 0, 2), 3, {"原生", "低", "极低"}});
 
-        r.push_back({"画面比例", s.display == 0 ? "全面屏" : s.display == 1 ? "16:9" : "拉伸",
-                     "全面屏 Hor+ 适配刘海屏横屏", Row::kSegmented, s.display == 0, false,
-                     std::clamp(s.display, 0, 2), 3, {"全面屏", "16:9", "拉伸"}});
+        const char* disp_names[] = {"适应", "拉伸", "裁剪", "全面屏"};
+        r.push_back({"画面比例", disp_names[std::clamp(s.display, 0, 3)],
+                     "全面屏 Hor+ 适配刘海屏横屏", Row::kSegmented, s.display == 3, true,
+                     std::clamp(s.display, 0, 3), 4, {"适应", "拉伸", "裁剪", "全面屏"}});
 
         const char* aa_names[] = {"关闭", "FXAA", "FXAA+CAS", "CAS 锐化"};
         r.push_back({"抗锯齿与锐化", aa_names[std::clamp(s.aa, 0, 3)], "画面后处理平滑或锐化", Row::kSegmented,
                      s.aa != 0, false, std::clamp(s.aa, 0, 3), 4, {"关闭", "FXAA", "双开", "CAS"}});
 
-        r.push_back({"缩放过滤", s.filter ? "邻近" : "线性", "画面输出采样方式", Row::kToggle, s.filter == 0, false, 0, 0, {}});
+        const char* flt_names[] = {"线性", "双三次", "锐利", "邻近"};
+        r.push_back({"缩放过滤", flt_names[std::clamp(s.filter, 0, 3)], "画面输出采样方式", Row::kSegmented,
+                     s.filter != 3, false, std::clamp(s.filter, 0, 3), 4, {"线性", "双三次", "锐利", "邻近"}});
 
         r.push_back({"半分辨率阴影", yn(s.shadow_half), "阴影贴图减半，显著降低发热", Row::kToggle, s.shadow_half != 0, true, 0, 0, {}});
 
         r.push_back({"4x 各向异性过滤", s.aniso_4x ? "4x 限制" : "原生", "减少远景地面采样带宽消耗", Row::kToggle, s.aniso_4x != 0, true, 0, 0, {}});
 
-        r.push_back({"显示性能 HUD", yn(s.show_fps), "角落显示 FPS、渲染分辨率与温控", Row::kToggle, s.show_fps != 0, false, 0, 0, {}});
+        const char* hud_names[] = {"关闭", "简略", "详细"};
+        r.push_back({"显示性能 HUD", hud_names[std::clamp(s.show_fps, 0, 2)], "角落显示 FPS、渲染分辨率与温控", Row::kSegmented,
+                     s.show_fps != 0, false, std::clamp(s.show_fps, 0, 2), 3, {"关闭", "简略", "详细"}});
     } else if (tab == kTabControls) {
         r.push_back({"开菜单暂停游戏", yn(s.pause_on_menu), "打开控制台时冻结角色与音效", Row::kToggle, s.pause_on_menu != 0, false, 0, 0, {}});
 
@@ -172,12 +179,12 @@ void apply_row_edit(int tab, int index, int dir) {
         case 3: s.frame_gen = s.frame_gen ? 0 : 1; break;
         case 4: s.clear_fog = s.clear_fog ? 0 : 1; break;
         case 5: s.grass_lod = (dir >= 100) ? std::clamp(dir - 100, 0, 2) : (s.grass_lod + (dir == 0 ? 1 : dir) + 3) % 3; break;
-        case 6: s.display = (dir >= 100) ? std::clamp(dir - 100, 0, 2) : (s.display + (dir == 0 ? 1 : dir) + 3) % 3; break;
+        case 6: s.display = (dir >= 100) ? std::clamp(dir - 100, 0, 3) : (s.display + (dir == 0 ? 1 : dir) + 4) % 4; break;
         case 7: s.aa = (dir >= 100) ? std::clamp(dir - 100, 0, 3) : (s.aa + (dir == 0 ? 1 : dir) + 4) % 4; break;
-        case 8: s.filter = s.filter ? 0 : 1; break;
+        case 8: s.filter = (dir >= 100) ? std::clamp(dir - 100, 0, 3) : (s.filter + (dir == 0 ? 1 : dir) + 4) % 4; break;
         case 9: s.shadow_half = s.shadow_half ? 0 : 1; break;
         case 10: s.aniso_4x = s.aniso_4x ? 0 : 1; break;
-        case 11: s.show_fps = s.show_fps ? 0 : 1; break;
+        case 11: s.show_fps = (dir >= 100) ? std::clamp(dir - 100, 0, 2) : (s.show_fps + (dir == 0 ? 1 : dir) + 3) % 3; break;
         default: break;
         }
     } else if (tab == kTabControls) {
@@ -231,7 +238,10 @@ void apply_row_edit(int tab, int index, int dir) {
 void toggle() {
     {
         std::lock_guard<std::mutex> l(g_mu);
-        g_open = !g_open;
+        bool next = !g_open.load(std::memory_order_relaxed);
+        g_open.store(next, std::memory_order_release);
+        g_pdown_latched = false;
+        if (!next) g_pdown = false;
     }
     botw_menu_notify_pause_changed();
 }
@@ -239,14 +249,15 @@ void toggle() {
 void close() {
     {
         std::lock_guard<std::mutex> l(g_mu);
-        g_open = false;
+        g_open.store(false, std::memory_order_release);
+        g_pdown = false;
+        g_pdown_latched = false;
     }
     botw_menu_notify_pause_changed();
 }
 
 bool is_open() {
-    std::lock_guard<std::mutex> l(g_mu);
-    return g_open;
+    return g_open.load(std::memory_order_acquire);
 }
 
 void move(int delta) {
@@ -435,7 +446,7 @@ View view() {
     std::lock_guard<std::mutex> l(g_mu);
     Settings s = settings::get();
     View v;
-    v.open = g_open;
+    v.open = g_open.load(std::memory_order_acquire);
     v.tab = g_tab;
     v.subtab = g_subtab;
     v.cursor = g_cursor[g_tab];
@@ -456,23 +467,46 @@ void rects(float panel[4], float close_btn[4]) {
     memcpy(close_btn, g_close, sizeof(g_close));
 }
 bool touch_close(float nx, float ny) {
-    std::lock_guard<std::mutex> l(g_mu);
-    if (!g_open) return false;
-    bool outside = nx < g_panel[0] || nx > g_panel[2] || ny < g_panel[1] || ny > g_panel[3];
-    bool on_x = nx >= g_close[0] && nx <= g_close[2] && ny >= g_close[1] && ny <= g_close[3];
-    if (!outside && !on_x) return false;
-    g_open = false;
-    botw_menu_notify_pause_changed();
-    return true;
+    bool closed = false;
+    {
+        std::lock_guard<std::mutex> l(g_mu);
+        if (!g_open.load(std::memory_order_relaxed)) return false;
+        bool outside = nx < g_panel[0] || nx > g_panel[2] || ny < g_panel[1] || ny > g_panel[3];
+        bool on_x = nx >= g_close[0] && nx <= g_close[2] && ny >= g_close[1] && ny <= g_close[3];
+        if (!outside && !on_x) return false;
+        g_open.store(false, std::memory_order_release);
+        g_pdown = false;
+        g_pdown_latched = false;
+        closed = true;
+    }
+    if (closed) botw_menu_notify_pause_changed();
+    return closed;
 }
 
 void pointer(float x, float y, bool down) {
     std::lock_guard<std::mutex> l(g_mu);
-    g_px = x, g_py = y, g_pdown = down;
+    if (down && !g_pdown) {
+        g_pdown_latched = true;
+        g_pdown_x = x;
+        g_pdown_y = y;
+    }
+    g_px = x;
+    g_py = y;
+    g_pdown = down;
 }
 void pointer_state(float* x, float* y, bool* down) {
     std::lock_guard<std::mutex> l(g_mu);
-    *x = g_px, *y = g_py, *down = g_pdown;
+    if (g_pdown_latched && !g_pdown) {
+        g_pdown_latched = false;
+        *x = g_pdown_x;
+        *y = g_pdown_y;
+        *down = true;
+        return;
+    }
+    if (g_pdown) g_pdown_latched = false;
+    *x = g_px;
+    *y = g_py;
+    *down = g_pdown;
 }
 void set_safe_area(float l, float t, float r, float b) {
     std::lock_guard<std::mutex> lk(g_mu);

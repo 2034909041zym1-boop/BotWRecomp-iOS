@@ -189,6 +189,8 @@ void LatteOverlay_render(bool padView) {
     bool down;
     menu::pointer_state(&px, &py, &down);
 
+    static bool s_menu_was_open = false;
+    static bool s_wait_release = false;
     static bool s_was_down = false;
     static bool s_drag_in_list = false;
     static bool s_drag_scrolling = false;
@@ -201,47 +203,60 @@ void LatteOverlay_render(bool padView) {
     const bool menu_open = menu::is_open();
     const bool kb_active = swkbd_ui_active() != 0;
     if (!menu_open || kb_active) {
+        s_menu_was_open = false;
+        s_wait_release = false;
         s_was_down = s_drag_in_list = s_drag_scrolling = false;
         s_scroll_delta = s_scroll_vel = 0.0f;
         io.AddMousePosEvent(kb_active ? -1.0f : px, kb_active ? -1.0f : py);
         io.AddMouseButtonEvent(0, kb_active ? false : down);
     } else {
-        bool suppress_click = false;
-        if (down && !s_was_down) {
-            s_drag_in_list = (px >= s_list_min.x && px <= s_list_max.x && py >= s_list_min.y && py <= s_list_max.y);
-            s_drag_scrolling = false;
-            s_drag_start_y = py;
-            s_drag_last_y = py;
-            if (s_drag_in_list) s_scroll_vel = 0.0f;
-        } else if (down && s_was_down && s_drag_in_list) {
-            const float dy = py - s_drag_last_y;
-            s_drag_last_y = py;
-            if (!s_drag_scrolling && std::fabs(py - s_drag_start_y) > 8.0f * ui) {
-                s_drag_scrolling = true;
-            }
-            if (s_drag_scrolling) {
-                s_scroll_delta -= dy;
-                s_scroll_vel = -dy;
-                suppress_click = true;
-            }
-        } else if (!down) {
-            if (s_was_down && s_drag_scrolling) suppress_click = true;
-            s_drag_in_list = false;
-            s_drag_scrolling = false;
-            if (std::fabs(s_scroll_vel) > 0.35f) {
-                s_scroll_delta += s_scroll_vel;
-                s_scroll_vel *= 0.86f;
-            } else {
-                s_scroll_vel = 0.0f;
-            }
+        if (!s_menu_was_open) {
+            s_menu_was_open = true;
+            if (down) s_wait_release = true;
         }
-        s_was_down = down;
-        if (suppress_click) {
+        if (s_wait_release) {
+            if (!down) s_wait_release = false;
+            s_was_down = false;
             io.AddMousePosEvent(-1.0f, -1.0f);
             io.AddMouseButtonEvent(0, false);
         } else {
-            io.AddMousePosEvent(px, py);
-            io.AddMouseButtonEvent(0, down);
+            bool suppress_click = false;
+            if (down && !s_was_down) {
+                s_drag_in_list = (px >= s_list_min.x && px <= s_list_max.x && py >= s_list_min.y && py <= s_list_max.y);
+                s_drag_scrolling = false;
+                s_drag_start_y = py;
+                s_drag_last_y = py;
+                if (s_drag_in_list) s_scroll_vel = 0.0f;
+            } else if (down && s_was_down && s_drag_in_list) {
+                const float dy = py - s_drag_last_y;
+                s_drag_last_y = py;
+                if (!s_drag_scrolling && std::fabs(py - s_drag_start_y) > 8.0f * ui) {
+                    s_drag_scrolling = true;
+                }
+                if (s_drag_scrolling) {
+                    s_scroll_delta -= dy;
+                    s_scroll_vel = -dy;
+                    suppress_click = true;
+                }
+            } else if (!down) {
+                if (s_was_down && s_drag_scrolling) suppress_click = true;
+                s_drag_in_list = false;
+                s_drag_scrolling = false;
+                if (std::fabs(s_scroll_vel) > 0.35f) {
+                    s_scroll_delta += s_scroll_vel;
+                    s_scroll_vel *= 0.86f;
+                } else {
+                    s_scroll_vel = 0.0f;
+                }
+            }
+            s_was_down = down;
+            if (suppress_click) {
+                io.AddMousePosEvent(-1.0f, -1.0f);
+                io.AddMouseButtonEvent(0, false);
+            } else {
+                io.AddMousePosEvent(px, py);
+                io.AddMouseButtonEvent(0, down);
+            }
         }
     }
 

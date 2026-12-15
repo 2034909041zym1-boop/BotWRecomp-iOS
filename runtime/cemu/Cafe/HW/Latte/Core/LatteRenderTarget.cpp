@@ -899,6 +899,7 @@ void LatteRenderTarget_getScreenImageArea(sint32* x, sint32* y, sint32* width, s
 }
 
 void botw_capture_hook(LatteTextureView* textureView, bool isPadView);  // BotWRecomp: --capture
+extern "C" bool botw_menu_open();
 extern "C" bool botw_menu_paused();
 
 static LatteTextureView* s_lastTVTextureView = nullptr;
@@ -1032,7 +1033,7 @@ void LatteRenderTarget_copyToBackbuffer(LatteTextureView* textureView, bool isPa
 	}
 	cemu_assert(shader);
 	const bool linearFilter = (filter == LatteTextureView::MagFilter::kLinear);
-	if (!isPadView && GetConfig().frame_gen != 0 && !botw_menu_paused() && g_renderer->FrameGenPrepare(textureView, isPadView))
+	if (!isPadView && GetConfig().frame_gen != 0 && !botw_menu_open() && g_renderer->FrameGenPrepare(textureView, isPadView))
 	{
 		g_renderer->DrawBackbufferQuadInterpolated(shader, linearFilter, imageX, imageY, imageWidth, imageHeight, isPadView, clearBackground);
 		if (g_renderer->ImguiBegin(true))

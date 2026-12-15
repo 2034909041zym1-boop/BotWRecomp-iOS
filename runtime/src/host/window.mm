@@ -95,6 +95,10 @@ extern "C" void botw_wait_while_background() {
     });
 }
 
+extern "C" bool botw_menu_open() {
+    return menu::is_open();
+}
+
 extern "C" bool botw_menu_paused() {
     return menu::is_open() && g_pause_on_menu.load(std::memory_order_relaxed) != 0 &&
            g_menu_step_frames.load(std::memory_order_acquire) <= 0 &&
@@ -127,7 +131,9 @@ extern "C" void botw_menu_consume_step() {
 
 extern "C" void botw_wait_while_menu_paused() {
     std::unique_lock<std::mutex> l(g_menu_pause_lock);
-    g_menu_pause_cv.wait_for(l, std::chrono::milliseconds(50), [] { return !botw_menu_paused(); });
+    while (botw_menu_paused()) {
+        g_menu_pause_cv.wait_for(l, std::chrono::milliseconds(50), [] { return !botw_menu_paused(); });
+    }
 }
 
 static void set_background_state(bool bg, const char* source) {
@@ -141,6 +147,7 @@ static void set_background_state(bool bg, const char* source) {
     }
     if (!changed) return;
     g_bg_cv.notify_all();
+    g_menu_pause_cv.notify_all();
     LOG("app %s (%s)", bg ? "entered the background" : "returning to the foreground", source);
     refresh_thermal_state(bg ? "bg:enter" : "fg:return");
 #if TARGET_OS_IOS
@@ -540,9 +547,11 @@ void run() {
                 g_quit = true;
                 g_app_terminating.store(true, std::memory_order_release);
                 g_bg_cv.notify_all();
+                g_menu_pause_cv.notify_all();
             } else if (e.type == SDL_EVENT_TERMINATING) {
                 g_app_terminating.store(true, std::memory_order_release);
                 g_bg_cv.notify_all();
+                g_menu_pause_cv.notify_all();
                 LOG("app terminating");
             }
             else if (e.type == SDL_EVENT_GAMEPAD_ADDED && !g_pad) {
