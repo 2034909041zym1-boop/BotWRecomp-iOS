@@ -402,8 +402,18 @@ input::PadState contribution(float dt) {
             if (sp > kLookRest) {
                 const float sens = std::clamp(g_look_sens.load(), 0.5f, 6.0f);
                 const float full_speed = std::max(kLookRest + 40.0f, kLookFullSpeed / sens);
-                float o = std::clamp((sp - kLookRest) / (full_speed - kLookRest), 0.0f, 1.0f);
-                if (g_look_accel.load()) o = o * (0.72f + 0.28f * o);
+                const float raw = (sp - kLookRest) / (full_speed - kLookRest);
+                float o;
+                if (g_look_accel.load()) {
+                    // Fine control at slow swipe, strong non-linear boost on fast flicks
+                    if (raw < 0.30f) o = raw * 0.75f;
+                    else {
+                        float d = raw - 0.30f;
+                        o = std::clamp(0.225f + d * 1.65f + d * d * 1.20f, 0.0f, 1.0f);
+                    }
+                } else {
+                    o = std::clamp(raw, 0.0f, 1.0f);
+                }
                 o = kLookFloor + (1.0f - kLookFloor) * o;
                 t.rx = g.vx / sp * o;
                 t.ry = -g.vy / sp * o;

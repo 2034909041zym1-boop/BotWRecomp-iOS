@@ -212,7 +212,7 @@ void apply_row_edit(int tab, int index, int dir) {
         case 6: s.touch_hidden = s.touch_hidden ? 0 : 1; break;
         case 7: s.stick_fixed = s.stick_fixed ? 0 : 1; break;
         case 8: {
-            int p = std::clamp((int)(s.look_sens * 10.f + 0.5f) + (dir < 0 ? -2 : 2), 6, 30);
+            int p = std::clamp((int)(s.look_sens * 10.f + 0.5f) + (dir < 0 ? -2 : 2), 6, 50);
             s.look_sens = p / 10.f;
             break;
         }

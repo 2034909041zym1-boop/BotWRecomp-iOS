@@ -53,7 +53,9 @@ constexpr ImU32 kColText      = IM_COL32(242, 245, 248, 250);
 
 bool draw_toggle_pill(const char* id, bool active, float w, float h, float ui) {
     ImVec2 p = ImGui::GetCursorScreenPos();
-    bool clicked = ImGui::InvisibleButton(id, {w, h});
+    const float hx = 10.0f * ui, hy = 8.0f * ui;
+    ImGui::SetCursorScreenPos({p.x - hx, p.y - hy});
+    bool clicked = ImGui::InvisibleButton(id, {w + hx * 2.0f, h + hy * 2.0f});
     bool hov = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImU32 track = active ? IM_COL32(42, 168, 212, hov ? 255 : 230) : IM_COL32(58, 66, 82, hov ? 235 : 200);
@@ -230,7 +232,7 @@ void LatteOverlay_render(bool padView) {
             } else if (down && s_was_down && s_drag_in_list) {
                 const float dy = py - s_drag_last_y;
                 s_drag_last_y = py;
-                if (!s_drag_scrolling && std::fabs(py - s_drag_start_y) > 8.0f * ui) {
+                if (!s_drag_scrolling && std::fabs(py - s_drag_start_y) > 15.0f * ui) {
                     s_drag_scrolling = true;
                 }
                 if (s_drag_scrolling) {
