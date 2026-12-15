@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -35,6 +36,7 @@ float g_pdown_x = -1, g_pdown_y = -1;
 float g_safe[4] = {0, 0, 0, 0};
 
 constexpr int kFps[] = {30, 40, 45, 60};
+constexpr float kScales[] = {0.6f, 0.75f, 0.8f, 0.9f, 1.0f, 1.25f, 1.5f, 0.0f, 2.0f};
 int step_choice(int cur, const int* v, int n, int d) {
     int i = 0;
     for (int k = 1; k < n; k++)
@@ -62,8 +64,11 @@ std::vector<Row> build_rows_for_tab(int tab, const Settings& s) {
                     {"30", "40", "45", "60"}};
         r.push_back(row_fps);
 
-        snprintf(buf, sizeof(buf), "%.1fx", s.scale);
-        r.push_back({"渲染分辨率", buf, "0.8x~1.0x 在手机上兼顾清晰与续航", Row::kStepper, false, true, 0, 0, {}});
+        if (s.scale <= 0.01f) snprintf(buf, sizeof(buf), "原生1:1");
+        else if (std::fabs(s.scale - 0.75f) < 0.02f) snprintf(buf, sizeof(buf), "0.75x");
+        else if (std::fabs(s.scale - 1.25f) < 0.02f) snprintf(buf, sizeof(buf), "1.25x");
+        else snprintf(buf, sizeof(buf), "%.1fx", s.scale);
+        r.push_back({"渲染分辨率", buf, "含原生1:1点对点及 0.6x~2.0x（全面屏已解锁）", Row::kStepper, false, true, 0, 0, {}});
 
         const char* mfx_names[] = {"自动", "始终", "关闭"};
         r.push_back({"MetalFX 超分", mfx_names[std::clamp(s.metalfx, 0, 2)], "低分辨率渲染时硬件锐化放大", Row::kSegmented,
@@ -169,10 +174,19 @@ void apply_row_edit(int tab, int index, int dir) {
             else s.fps = step_choice(s.fps, kFps, 4, dir == 0 ? 1 : dir);
             break;
         case 1: {
-            int pct = (int)(s.scale * 10.f + 0.5f) + (dir < 0 ? -1 : 1);
-            if (pct > 15) pct = 6;
-            else if (pct < 6) pct = 15;
-            s.scale = pct / 10.f;
+            constexpr int n = (int)(sizeof(kScales) / sizeof(kScales[0]));
+            int idx = 4;  // default 1.0x
+            if (s.scale <= 0.01f) {
+                idx = 7;  // 0.0f = 原生1:1
+            } else {
+                float best = 1e9f;
+                for (int k = 0; k < n; k++) {
+                    if (kScales[k] <= 0.01f) continue;
+                    float d = std::fabs(kScales[k] - s.scale);
+                    if (d < best) { best = d; idx = k; }
+                }
+            }
+            s.scale = kScales[(idx + (dir < 0 ? -1 : 1) + n) % n];
             break;
         }
         case 2: s.metalfx = (dir >= 100) ? std::clamp(dir - 100, 0, 2) : (s.metalfx + (dir == 0 ? 1 : dir) + 3) % 3; break;

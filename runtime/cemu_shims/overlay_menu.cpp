@@ -636,7 +636,7 @@ void LatteOverlay_render(bool padView) {
                                     if (picked >= 0) menu::click(i, 100 + picked);
                                 } else {
                                     // Stepper: [-] value [+]
-                                    float sw = 136.0f * ui;
+                                    float sw = 152.0f * ui;
                                     float bx = rp2.x + content_w - sw - 12.0f * ui;
                                     float by = rp2.y + (rh - 28.0f * ui) * 0.5f;
                                     float bw = 32.0f * ui;

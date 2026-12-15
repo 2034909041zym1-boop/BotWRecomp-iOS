@@ -108,6 +108,7 @@ int main(int argc, char** argv) {
     if (g_render_scale <= 0) {  // render at the display's native resolution, so fullscreen is 1:1
         int dw, dh;
         window::display_pixel_size(&dw, &dh);
+        if (dw < dh) std::swap(dw, dh);
         g_render_scale = std::clamp(std::min(dw / 1280.0f, dh / 720.0f), 1.0f, 3.0f);
         LOG("render scale %.3f (%dx%d for a %dx%d display)", g_render_scale, (int)(1280 * g_render_scale),
             (int)(720 * g_render_scale), dw, dh);
@@ -118,7 +119,9 @@ int main(int argc, char** argv) {
         if (dw < dh) std::swap(dw, dh);  // the app is landscape-only; SDL may still report the portrait mode
         const float aspect = (float)dw / (float)std::max(dh, 1);
         if (aspect > 16.0f / 9.0f + 0.01f) {
-            g_render_scale = (opt.scale > 0.0f && opt.scale < 1.0f) ? opt.scale : 1.0f;  // honor sub-1x scale for perf; otherwise 720p height
+            g_render_scale = (opt.scale <= 0.0f)
+                                 ? std::clamp((float)dh / 720.0f, 1.0f, 3.0f)
+                                 : std::clamp(opt.scale, 0.5f, 3.0f);  // honor native 1:1 (0) and any scale in hor+
             g_aspect_extra = aspect / (16.0f / 9.0f);
             wide_apply(aspect);
             LOG("[wide] display %dx%d aspect %.4f, render targets widened %.4fx (%.0fx%.0f)",
