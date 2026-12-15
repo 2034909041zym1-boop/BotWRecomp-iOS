@@ -914,16 +914,28 @@ void LatteRenderTarget_copyToBackbuffer(LatteTextureView* textureView, bool isPa
 {
 	static bool s_boot_splash_done = false;
 	static uint32 s_boot_prev_dc = 0;
+	static uint32 s_boot_ready_streak = 0;
+	static uint32 s_boot_srgb_frames = 0;
 	if (!isPadView && !s_boot_splash_done)
 	{
 		const uint32 cur_dc = LatteGPUState.drawCallCounter;
 		const uint32 frame_dc = cur_dc - s_boot_prev_dc;
 		s_boot_prev_dc = cur_dc;
-		if (frame_dc >= 8)
+		if (LatteGPUState.tvBufferUsesSRGB)
 		{
-			s_boot_splash_done = true;
+			s_boot_srgb_frames++;
+			if (frame_dc >= 20)
+				s_boot_ready_streak++;
+			else
+				s_boot_ready_streak = 0;
+			if (s_boot_ready_streak >= 3 || s_boot_srgb_frames >= 120)
+				s_boot_splash_done = true;
 		}
 		else
+		{
+			s_boot_ready_streak = 0;
+		}
+		if (!s_boot_splash_done)
 		{
 			g_renderer->ClearColorbuffer(false);
 			return;

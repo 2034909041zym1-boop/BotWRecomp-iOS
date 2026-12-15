@@ -516,6 +516,8 @@ void create() {
 #if TARGET_OS_IOS
     UIWindow* uiwin = (__bridge UIWindow*)SDL_GetPointerProperty(SDL_GetWindowProperties(g_win),
                                                                SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, nullptr);
+    uiwin.backgroundColor = [UIColor blackColor];
+    uiwin.rootViewController.view.backgroundColor = [UIColor blackColor];
 #else
     NSWindow* nswin = (__bridge NSWindow*)SDL_GetPointerProperty(SDL_GetWindowProperties(g_win),
                                                                 SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, nullptr);

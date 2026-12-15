@@ -391,6 +391,10 @@ void LatteShaderCache_Load()
 #endif
 
 
+#ifdef BOTWRECOMP
+	// Keep the Metal drawable cleanly cleared to black instead of drawing an empty ImGui frame with LoadActionLoad
+	g_renderer->DrawEmptyFrame(true);
+#else
 	g_renderer->BeginFrame(true);
 	if (g_renderer->ImguiBegin(true))
 	{
@@ -405,6 +409,7 @@ void LatteShaderCache_Load()
 	}
 
 	g_renderer->SwapBuffers(true, true);
+#endif
 
 	if (g_shaderCacheLoaderState.textureTVId)
 		g_renderer->DeleteTexture(g_shaderCacheLoaderState.textureTVId);

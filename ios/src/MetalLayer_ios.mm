@@ -25,6 +25,8 @@ void* CreateMetalLayer(void* handle, float& scaleX, float& scaleY) {
     view.userInteractionEnabled = NO;
     view.backgroundColor = [UIColor blackColor];
     view.opaque = YES;
+    view.layer.backgroundColor = UIColor.blackColor.CGColor;
+    ((CAMetalLayer*)view.layer).opaque = YES;
     UIScreen* screen = parent.window.windowScene.screen ?: UIScreen.mainScreen;
     CGFloat scale = screen.nativeScale;
     view.contentScaleFactor = scale;

@@ -49,9 +49,10 @@ namespace {
 // Feel. Distances in points (pixels / u).
 constexpr float kStickRadius = 54;     // floating stick drag radius
 constexpr float kStickDead = 0.10f;    // radial dead zone, fraction of the radius
-constexpr float kLookPointsPerSec = 380.0f;  // layout points of swipe displacement consumed per second at 1.0 stick
-constexpr float kLookFloor = 0.16f;          // smallest non-zero output, past the game's own stick dead zone
-constexpr float kLookTau = 0.025f;           // velocity smoothing time constant, seconds
+constexpr float kLookRefSpeed = 1280.0f;  // pt/s for full 1.0 stick deflection at 1.0x sensitivity
+constexpr float kLookGameDead = 0.15f;    // clears BotW's right-stick deadzone
+constexpr float kLookTau = 0.014f;        // velocity smoothing time constant while dragging, seconds
+constexpr float kLookStopTau = 0.008f;    // quick velocity decay if finger holds still while down
 constexpr float kSlop = 1.25f;         // round buttons react a bit outside their drawn radius
 constexpr float kPillSlop = 10;        // and shoulder buttons this many points outside
 
@@ -99,8 +100,6 @@ struct State {
     SDL_FingerID look_id = 0;
     float lpx = 0, lpy = 0;  // look finger at the previous apply()
     float vx = 0, vy = 0;    // smoothed look velocity, pt/s
-    float rem_x = 0, rem_y = 0;  // remaining look displacement (points), scaled by sens & speed gain
-    float look_idle = 0;         // seconds the look finger has stayed stationary
     uint8_t macro_id = 0;
     uint64_t macro_t0_ns = 0;
     uint64_t last_ns = 0;
@@ -222,7 +221,6 @@ void release_all() {
     g.fingers.clear();
     g.stick = g.look = false;
     g.vx = g.vy = 0;
-    g.rem_x = g.rem_y = g.look_idle = 0;
     g.macro_id = 0;
 }
 
@@ -397,57 +395,27 @@ input::PadState contribution(float dt) {
         if (Finger* f = find(g.look_id)) {
             float dx = (f->x - g.lpx) / g.u, dy = (f->y - g.lpy) / g.u;
             g.lpx = f->x, g.lpy = f->y;
-            float dist = hypotf(dx, dy);
-            if (dist > 0.15f) {
-                g.look_idle = 0.0f;
+            if (hypotf(dx, dy) > 0.05f) {
                 float a = 1.0f - expf(-dt / kLookTau);
                 g.vx += (dx / dt - g.vx) * a;
                 g.vy += (dy / dt - g.vy) * a;
-                float sp = hypotf(g.vx, g.vy);
-                const float sens = std::clamp(g_look_sens.load(), 0.5f, 6.0f);
-                float gain = 1.0f;
-                if (g_look_accel.load()) {
-                    float t_sp = std::clamp((sp - 120.0f) / 780.0f, 0.0f, 1.0f);
-                    gain = 0.65f + 1.55f * t_sp;  // slow aim 0.65x -> fast flick 2.20x
-                }
-                // Immediate reversal: cancel opposing carry-over
-                if (dx * g.rem_x < 0.0f) g.rem_x = 0.0f;
-                if (dy * g.rem_y < 0.0f) g.rem_y = 0.0f;
-                g.rem_x += dx * sens * gain;
-                g.rem_y += dy * sens * gain;
-                const float max_rem = kLookPointsPerSec * 0.65f;
-                float rm = hypotf(g.rem_x, g.rem_y);
-                if (rm > max_rem) {
-                    g.rem_x *= max_rem / rm;
-                    g.rem_y *= max_rem / rm;
-                }
             } else {
-                g.look_idle += dt;
-                g.vx *= expf(-dt / 0.03f);
-                g.vy *= expf(-dt / 0.03f);
-                // Holding thumb stationary acts as an immediate brake
-                if (g.look_idle > 0.025f) {
-                    float brake = expf(-dt / 0.02f);
-                    g.rem_x *= brake;
-                    g.rem_y *= brake;
-                }
+                float decay = expf(-dt / kLookStopTau);
+                g.vx *= decay;
+                g.vy *= decay;
             }
-        }
-    }
-    {
-        float rem = hypotf(g.rem_x, g.rem_y);
-        if (rem > 0.4f) {
-            const float max_step = kLookPointsPerSec * dt;
-            float frac = std::min(1.0f, rem / max_step);
-            float o = kLookFloor + (1.0f - kLookFloor) * frac;
-            t.rx = (g.rem_x / rem) * o;
-            t.ry = -(g.rem_y / rem) * o;
-            float consumed = std::min(rem, max_step);
-            float keep = (rem - consumed) / rem;
-            g.rem_x *= keep;
-            g.rem_y *= keep;
-        } else {
-            g.rem_x = g.rem_y = 0.0f;
+            float sp = hypotf(g.vx, g.vy);
+            if (sp > 10.0f) {
+                const float sens = std::clamp(g_look_sens.load(), 0.5f, 5.0f);
+                const float v_full = kLookRefSpeed / sens;
+                const float u = std::clamp(sp / v_full, 0.0f, 1.0f);
+                const float gain = g_look_accel.load() ? powf(u, 1.55f) : u;
+                const float o = kLookGameDead + (1.0f - kLookGameDead) * gain;
+                t.rx = (g.vx / sp) * o;
+                t.ry = -(g.vy / sp) * o;
+            } else {
+                g.vx = g.vy = 0.0f;
+            }
         }
     }
     if (g.macro_id != 0) macro_step(t);
@@ -521,7 +489,7 @@ void plan_check(double t0) {
         };
     });
     at(t0 + 0.85, [] {
-        check("camera drag right", [](auto& s) { return s.rx > 0.45f && s.rx < 0.8f && fabsf(s.ry) < 0.05f && s.buttons == BTN_A && s.lx > 0.6f; });
+        check("camera drag right", [](auto& s) { return s.rx > 0.25f && s.rx < 0.9f && fabsf(s.ry) < 0.05f && s.buttons == BTN_A && s.lx > 0.6f; });
     });
     at(t0 + 1.35, [] { check("camera finger resting", [](auto& s) { return fabsf(s.rx) < 0.01f && fabsf(s.ry) < 0.01f; }); });
     at(t0 + 1.35, [] { g_tick = nullptr; up(3); });
@@ -759,8 +727,6 @@ void event(const SDL_Event& e) {
             g.look = true, g.look_id = f.fingerID;
             g.lpx = x, g.lpy = y;
             g.vx = g.vy = 0;
-            g.rem_x = g.rem_y = 0;
-            g.look_idle = 0;
         }
         g.fingers.push_back(n);
     } else if (!fg) {
@@ -771,7 +737,7 @@ void event(const SDL_Event& e) {
         else if (fg->role == kCtrl && g.ctrls[fg->ctrl].dpad) fg->dir = dpad_dir(g.ctrls[fg->ctrl].d, x, y);
     } else {  // up / canceled
         if (fg->role == kStick) g.stick = false;
-        if (fg->role == kLook) g.look = false, g.vx = g.vy = 0, g.look_idle = 0;
+        if (fg->role == kLook) g.look = false, g.vx = g.vy = 0;
         g.fingers.erase(g.fingers.begin() + (fg - g.fingers.data()));
     }
 }
