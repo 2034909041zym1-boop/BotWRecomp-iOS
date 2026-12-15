@@ -49,10 +49,10 @@ namespace {
 // Feel. Distances in points (pixels / u).
 constexpr float kStickRadius = 54;     // floating stick drag radius
 constexpr float kStickDead = 0.10f;    // radial dead zone, fraction of the radius
-constexpr float kLookRefSpeed = 1280.0f;  // pt/s for full 1.0 stick deflection at 1.0x sensitivity
+constexpr float kLookRefSpeed = 640.0f;   // pt/s for full 1.0 stick deflection at 1.0x sensitivity
 constexpr float kLookGameDead = 0.15f;    // clears BotW's right-stick deadzone
-constexpr float kLookTau = 0.014f;        // velocity smoothing time constant while dragging, seconds
-constexpr float kLookStopTau = 0.008f;    // quick velocity decay if finger holds still while down
+constexpr float kLookTau = 0.016f;        // velocity smoothing time constant while dragging, seconds
+constexpr float kLookHoldSec = 0.035f;    // hold velocity across 60/120Hz touch intervals before decaying
 constexpr float kSlop = 1.25f;         // round buttons react a bit outside their drawn radius
 constexpr float kPillSlop = 10;        // and shoulder buttons this many points outside
 
@@ -100,6 +100,7 @@ struct State {
     SDL_FingerID look_id = 0;
     float lpx = 0, lpy = 0;  // look finger at the previous apply()
     float vx = 0, vy = 0;    // smoothed look velocity, pt/s
+    float look_idle = 0;     // seconds since last look finger movement
     uint8_t macro_id = 0;
     uint64_t macro_t0_ns = 0;
     uint64_t last_ns = 0;
@@ -221,6 +222,7 @@ void release_all() {
     g.fingers.clear();
     g.stick = g.look = false;
     g.vx = g.vy = 0;
+    g.look_idle = 0;
     g.macro_id = 0;
 }
 
@@ -396,20 +398,26 @@ input::PadState contribution(float dt) {
             float dx = (f->x - g.lpx) / g.u, dy = (f->y - g.lpy) / g.u;
             g.lpx = f->x, g.lpy = f->y;
             if (hypotf(dx, dy) > 0.05f) {
-                float a = 1.0f - expf(-dt / kLookTau);
-                g.vx += (dx / dt - g.vx) * a;
-                g.vy += (dy / dt - g.vy) * a;
+                const float move_dt = std::clamp(g.look_idle + dt, dt, 0.05f);
+                g.look_idle = 0.0f;
+                float a = 1.0f - expf(-move_dt / kLookTau);
+                g.vx += (dx / move_dt - g.vx) * a;
+                g.vy += (dy / move_dt - g.vy) * a;
             } else {
-                float decay = expf(-dt / kLookStopTau);
-                g.vx *= decay;
-                g.vy *= decay;
+                g.look_idle += dt;
+                // Only decay once finger has been stationary longer than a 60Hz touch interval
+                if (g.look_idle >= kLookHoldSec) {
+                    float decay = expf(-dt / 0.015f);
+                    g.vx *= decay;
+                    g.vy *= decay;
+                }
             }
             float sp = hypotf(g.vx, g.vy);
             if (sp > 10.0f) {
                 const float sens = std::clamp(g_look_sens.load(), 0.5f, 5.0f);
                 const float v_full = kLookRefSpeed / sens;
                 const float u = std::clamp(sp / v_full, 0.0f, 1.0f);
-                const float gain = g_look_accel.load() ? powf(u, 1.55f) : u;
+                const float gain = g_look_accel.load() ? powf(u, 1.45f) : u;
                 const float o = kLookGameDead + (1.0f - kLookGameDead) * gain;
                 t.rx = (g.vx / sp) * o;
                 t.ry = -(g.vy / sp) * o;
@@ -727,6 +735,7 @@ void event(const SDL_Event& e) {
             g.look = true, g.look_id = f.fingerID;
             g.lpx = x, g.lpy = y;
             g.vx = g.vy = 0;
+            g.look_idle = 0;
         }
         g.fingers.push_back(n);
     } else if (!fg) {
@@ -737,7 +746,7 @@ void event(const SDL_Event& e) {
         else if (fg->role == kCtrl && g.ctrls[fg->ctrl].dpad) fg->dir = dpad_dir(g.ctrls[fg->ctrl].d, x, y);
     } else {  // up / canceled
         if (fg->role == kStick) g.stick = false;
-        if (fg->role == kLook) g.look = false, g.vx = g.vy = 0;
+        if (fg->role == kLook) g.look = false, g.vx = g.vy = 0, g.look_idle = 0;
         g.fingers.erase(g.fingers.begin() + (fg - g.fingers.data()));
     }
 }
