@@ -402,13 +402,14 @@ void MetalRenderer::ClearColorbuffer(bool padView)
     if (!AcquireDrawable(!padView))
         return;
 
-    ClearColorTextureInternal(GetLayer(!padView).GetDrawable()->texture(), 0, 0, 0.0f, 0.0f, 0.0f, 0.0f);
+    ClearColorTextureInternal(GetLayer(!padView).GetDrawable()->texture(), 0, 0, 0.0f, 0.0f, 0.0f, 1.0f);
 }
 
 void MetalRenderer::DrawEmptyFrame(bool mainWindow)
 {
     if (!BeginFrame(mainWindow))
 		return;
+    ClearColorTextureInternal(GetLayer(mainWindow).GetDrawable()->texture(), 0, 0, 0.0f, 0.0f, 0.0f, 1.0f);
 	SwapBuffers(mainWindow, !mainWindow);
 }
 

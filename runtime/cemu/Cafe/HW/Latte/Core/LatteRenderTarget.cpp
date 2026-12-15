@@ -912,6 +912,23 @@ void LatteRenderTarget_ClearCachedTVView(LatteTexture* texture)
 
 void LatteRenderTarget_copyToBackbuffer(LatteTextureView* textureView, bool isPadView)
 {
+	static bool s_boot_splash_done = false;
+	static uint32 s_boot_prev_dc = 0;
+	if (!isPadView && !s_boot_splash_done)
+	{
+		const uint32 cur_dc = LatteGPUState.drawCallCounter;
+		const uint32 frame_dc = cur_dc - s_boot_prev_dc;
+		s_boot_prev_dc = cur_dc;
+		if (frame_dc >= 8)
+		{
+			s_boot_splash_done = true;
+		}
+		else
+		{
+			g_renderer->ClearColorbuffer(false);
+			return;
+		}
+	}
 	if (!isPadView)
 		s_lastTVTextureView = textureView;
 	// make sure texture is updated to latest data in cache

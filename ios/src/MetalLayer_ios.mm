@@ -18,9 +18,13 @@
 
 void* CreateMetalLayer(void* handle, float& scaleX, float& scaleY) {
     UIView* parent = (__bridge UIView*)handle;
+    parent.backgroundColor = [UIColor blackColor];
+    if (parent.window) parent.window.backgroundColor = [UIColor blackColor];
     BotWMetalView* view = [[BotWMetalView alloc] initWithFrame:parent.bounds];
     view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     view.userInteractionEnabled = NO;
+    view.backgroundColor = [UIColor blackColor];
+    view.opaque = YES;
     UIScreen* screen = parent.window.windowScene.screen ?: UIScreen.mainScreen;
     CGFloat scale = screen.nativeScale;
     view.contentScaleFactor = scale;
