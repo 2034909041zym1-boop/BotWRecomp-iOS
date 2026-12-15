@@ -49,8 +49,8 @@ namespace {
 // Feel. Distances in points (pixels / u).
 constexpr float kStickRadius = 54;     // floating stick drag radius
 constexpr float kStickDead = 0.10f;    // radial dead zone, fraction of the radius
-constexpr float kLookRefSpeed = 640.0f;   // pt/s for full 1.0 stick deflection at 1.0x sensitivity
-constexpr float kLookGameDead = 0.15f;    // clears BotW's right-stick deadzone
+constexpr float kLookRefSpeed = 560.0f;   // pt/s for 1.0 stick deflection at 1.0x sensitivity
+constexpr float kLookGameDead = 0.14f;    // clears BotW's right-stick deadzone
 constexpr float kLookTau = 0.016f;        // velocity smoothing time constant while dragging, seconds
 constexpr float kLookHoldSec = 0.035f;    // hold velocity across 60/120Hz touch intervals before decaying
 constexpr float kSlop = 1.25f;         // round buttons react a bit outside their drawn radius
@@ -416,9 +416,15 @@ input::PadState contribution(float dt) {
             if (sp > 10.0f) {
                 const float sens = std::clamp(g_look_sens.load(), 0.5f, 5.0f);
                 const float v_full = kLookRefSpeed / sens;
-                const float u = std::clamp(sp / v_full, 0.0f, 1.0f);
-                const float gain = g_look_accel.load() ? powf(u, 1.45f) : u;
-                const float o = kLookGameDead + (1.0f - kLookGameDead) * gain;
+                const float u = sp / v_full;
+                float o;
+                if (g_look_accel.load()) {
+                    const float uc = std::min(u, 2.6f);
+                    const float gain = (uc <= 1.0f) ? powf(uc, 1.35f) : (1.0f + (uc - 1.0f) * 1.9f);
+                    o = std::min(4.2f, kLookGameDead + (1.0f - kLookGameDead) * gain);
+                } else {
+                    o = std::clamp(kLookGameDead + (1.0f - kLookGameDead) * u, 0.0f, 1.5f);
+                }
                 t.rx = (g.vx / sp) * o;
                 t.ry = -(g.vy / sp) * o;
             } else {

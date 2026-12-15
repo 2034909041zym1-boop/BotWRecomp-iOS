@@ -416,8 +416,8 @@ void apply_input() {
     }
     s.lx = std::clamp(s.lx, -1.f, 1.f);
     s.ly = std::clamp(s.ly, -1.f, 1.f);
-    s.rx = std::clamp(s.rx, -1.f, 1.f);
-    s.ry = std::clamp(s.ry, -1.f, 1.f);
+    s.rx = std::clamp(s.rx, -4.5f, 4.5f);
+    s.ry = std::clamp(s.ry, -4.5f, 4.5f);
     {
         static uint64_t last_ns = 0;
         uint64_t now_ns = SDL_GetTicksNS();
