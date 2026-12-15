@@ -34,6 +34,8 @@ extern "C" void botw_menu_request_step(int frames);
 extern "C" void botw_menu_consume_step();
 
 namespace cheats {
+constexpr uint32_t kPlayerStatusPtr = 0x10463f38u;
+
 std::atomic<int> g_clear_weather_frames{0};
 
 uint32_t player_ptr() {
@@ -51,7 +53,6 @@ constexpr uint32_t kPauseMenuUpdateFn = 0x02eb5d38u;
 constexpr uint32_t kGdtMgrPtr = 0x1046d5b0u;
 constexpr uint32_t kTriggerParamGetS32Fn = 0x0322b4d0u;
 constexpr uint32_t kSetCurrentRupeeFn = 0x02e17f58u;
-constexpr uint32_t kPlayerStatusPtr = 0x10463f38u;
 
 const ItemEntry kCatalog[] = {
     // 0: 武器
@@ -398,8 +399,7 @@ BOTW_HOOK(0x02ce0328) {
 BOTW_HOOK(0x02d741c8) {
     if (g_cheat_champions.load(std::memory_order_relaxed)) {
         c->r[11] += 1;
-        int32_t v = (int32_t)c->r[11];
-        c->cr0 = (v < 0 ? 8u : (v > 0 ? 4u : 2u)) | (c->xer >> 31);
+        set_cr_s(c, 0, (int32_t)c->r[11], 0);
     }
 }
 
