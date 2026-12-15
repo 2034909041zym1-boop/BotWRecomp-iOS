@@ -253,12 +253,19 @@ HLE_EXPORT(nn_nfp, StartDetection__Q2_2nn3nfpFv) {
     RET(kResultOk);
 }
 HLE_EXPORT(nn_nfp, StopDetection__Q2_2nn3nfpFv) {
-    std::lock_guard<std::mutex> l(amiibo::g_nfp_mu);
-    amiibo::g_detecting = false;
-    if (amiibo::g_tag_consumed && !amiibo::g_mounted) {
-        amiibo::g_tag_present = false;
-        amiibo::g_tag_consumed = false;
+    uint32_t deact = 0;
+    {
+        std::lock_guard<std::mutex> l(amiibo::g_nfp_mu);
+        amiibo::g_detecting = false;
+        if (amiibo::g_mounted || amiibo::g_tag_consumed) {
+            amiibo::g_mounted = false;
+            amiibo::g_open_app_id = 0;
+            amiibo::g_tag_present = false;
+            amiibo::g_tag_consumed = false;
+            deact = amiibo::g_deactivate_event;
+        }
     }
+    if (deact) coreinit::signal_event(deact);
     RET(kResultOk);
 }
 HLE_EXPORT(nn_nfp, SetActivateEvent__Q2_2nn3nfpFP7OSEvent) {
@@ -316,6 +323,8 @@ HLE_EXPORT(nn_nfp, GetTagInfo__Q2_2nn3nfpFPQ3_2nn3nfp7TagInfo) {
     memset(mem::host(out), 0, 0x54);
     mem::w8(out + 0x00, 7);       // uidLength
     memcpy(mem::host(out + 0x01), amiibo::g_active_uid, 10);
+    mem::w8(out + 0x20, 0);       // technology (NFC_TECHNOLOGY_A)
+    mem::w8(out + 0x21, 2);       // tag_type (Type2Tag / NTAG215)
     RET(kResultOk);
 }
 HLE_EXPORT(nn_nfp, GetNfpCommonInfo__Q2_2nn3nfpFPQ3_2nn3nfp10CommonInfo) {

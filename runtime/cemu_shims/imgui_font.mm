@@ -8,6 +8,8 @@
 #include <TargetConditionals.h>
 #endif
 
+void log_write(const char* fmt, ...);
+
 void ImGui_LoadChineseFont(ImFontAtlas* atlas) {
     // Bake PingFangSC at 36px (native Retina scale on iPhone) so glyphs stay sharp instead of
     // upscaling a 15px bitmap, and explicitly include every Chinese/punctuation character used by
@@ -49,13 +51,38 @@ void ImGui_LoadChineseFont(ImFontAtlas* atlas) {
                 if (url) {
                     NSString* path = [(__bridge NSURL*)url path];
                     if (path && access([path UTF8String], R_OK) == 0) {
+                        int fontNo = 0;
+                        CFArrayRef allDescs = CTFontManagerCreateFontDescriptorsFromURL(url);
+                        if (allDescs) {
+                            CFIndex cnt = CFArrayGetCount(allDescs);
+                            int fallbackNo = -1;
+                            for (CFIndex i = 0; i < cnt; i++) {
+                                CTFontDescriptorRef d = (CTFontDescriptorRef)CFArrayGetValueAtIndex(allDescs, i);
+                                CFStringRef psName = (CFStringRef)CTFontDescriptorCopyAttribute(d, kCTFontNameAttribute);
+                                if (psName) {
+                                    NSString* nameStr = (__bridge NSString*)psName;
+                                    if ([nameStr isEqualToString:fontName]) {
+                                        fontNo = (int)i;
+                                        CFRelease(psName);
+                                        break;
+                                    }
+                                    if (fallbackNo < 0 && [nameStr containsString:@"PingFangSC"] && [nameStr containsString:@"Regular"]) {
+                                        fallbackNo = (int)i;
+                                    }
+                                    CFRelease(psName);
+                                }
+                            }
+                            if (fontNo == 0 && fallbackNo >= 0) fontNo = fallbackNo;
+                            CFRelease(allDescs);
+                        }
                         ImFontConfig cfg;
-                        cfg.FontNo = 0;
+                        cfg.FontNo = fontNo;
                         cfg.MergeMode = false;
                         cfg.OversampleH = 1;
                         cfg.OversampleV = 1;
                         cfg.PixelSnapH = true;
                         ImFont* loaded = atlas->AddFontFromFileTTF([path UTF8String], 36.0f, &cfg, s_ranges.Data);
+                        if (loaded) log_write("imgui: loaded font %s -> %s (FontNo=%d)", [fontName UTF8String], [path UTF8String], fontNo);
                         CFRelease(url);
                         CFRelease(desc);
                         CFRelease(ctFont);

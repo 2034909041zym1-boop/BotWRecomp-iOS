@@ -49,10 +49,9 @@ namespace {
 // Feel. Distances in points (pixels / u).
 constexpr float kStickRadius = 54;     // floating stick drag radius
 constexpr float kStickDead = 0.10f;    // radial dead zone, fraction of the radius
-constexpr float kLookFullSpeed = 240;  // camera drag speed (pt/s) for a full right-stick deflection
-constexpr float kLookRest = 8;         // slower than this (smoothed) counts as a resting finger
-constexpr float kLookFloor = 0.22f;    // smallest non-zero output, past the game's own stick dead zone
-constexpr float kLookTau = 0.016f;     // velocity smoothing time constant, seconds
+constexpr float kLookPointsPerSec = 380.0f;  // layout points of swipe displacement consumed per second at 1.0 stick
+constexpr float kLookFloor = 0.16f;          // smallest non-zero output, past the game's own stick dead zone
+constexpr float kLookTau = 0.025f;           // velocity smoothing time constant, seconds
 constexpr float kSlop = 1.25f;         // round buttons react a bit outside their drawn radius
 constexpr float kPillSlop = 10;        // and shoulder buttons this many points outside
 
@@ -100,6 +99,8 @@ struct State {
     SDL_FingerID look_id = 0;
     float lpx = 0, lpy = 0;  // look finger at the previous apply()
     float vx = 0, vy = 0;    // smoothed look velocity, pt/s
+    float rem_x = 0, rem_y = 0;  // remaining look displacement (points), scaled by sens & speed gain
+    float look_idle = 0;         // seconds the look finger has stayed stationary
     uint8_t macro_id = 0;
     uint64_t macro_t0_ns = 0;
     uint64_t last_ns = 0;
@@ -221,6 +222,7 @@ void release_all() {
     g.fingers.clear();
     g.stick = g.look = false;
     g.vx = g.vy = 0;
+    g.rem_x = g.rem_y = g.look_idle = 0;
     g.macro_id = 0;
 }
 
@@ -395,29 +397,57 @@ input::PadState contribution(float dt) {
         if (Finger* f = find(g.look_id)) {
             float dx = (f->x - g.lpx) / g.u, dy = (f->y - g.lpy) / g.u;
             g.lpx = f->x, g.lpy = f->y;
-            float a = 1 - expf(-dt / kLookTau);
-            g.vx += (dx / dt - g.vx) * a;
-            g.vy += (dy / dt - g.vy) * a;
-            float sp = hypotf(g.vx, g.vy);
-            if (sp > kLookRest) {
+            float dist = hypotf(dx, dy);
+            if (dist > 0.15f) {
+                g.look_idle = 0.0f;
+                float a = 1.0f - expf(-dt / kLookTau);
+                g.vx += (dx / dt - g.vx) * a;
+                g.vy += (dy / dt - g.vy) * a;
+                float sp = hypotf(g.vx, g.vy);
                 const float sens = std::clamp(g_look_sens.load(), 0.5f, 6.0f);
-                const float full_speed = std::max(kLookRest + 40.0f, kLookFullSpeed / sens);
-                const float raw = (sp - kLookRest) / (full_speed - kLookRest);
-                float o;
+                float gain = 1.0f;
                 if (g_look_accel.load()) {
-                    // Fine control at slow swipe, strong non-linear boost on fast flicks
-                    if (raw < 0.30f) o = raw * 0.75f;
-                    else {
-                        float d = raw - 0.30f;
-                        o = std::clamp(0.225f + d * 1.65f + d * d * 1.20f, 0.0f, 1.0f);
-                    }
-                } else {
-                    o = std::clamp(raw, 0.0f, 1.0f);
+                    float t_sp = std::clamp((sp - 120.0f) / 780.0f, 0.0f, 1.0f);
+                    gain = 0.65f + 1.55f * t_sp;  // slow aim 0.65x -> fast flick 2.20x
                 }
-                o = kLookFloor + (1.0f - kLookFloor) * o;
-                t.rx = g.vx / sp * o;
-                t.ry = -g.vy / sp * o;
+                // Immediate reversal: cancel opposing carry-over
+                if (dx * g.rem_x < 0.0f) g.rem_x = 0.0f;
+                if (dy * g.rem_y < 0.0f) g.rem_y = 0.0f;
+                g.rem_x += dx * sens * gain;
+                g.rem_y += dy * sens * gain;
+                const float max_rem = kLookPointsPerSec * 0.65f;
+                float rm = hypotf(g.rem_x, g.rem_y);
+                if (rm > max_rem) {
+                    g.rem_x *= max_rem / rm;
+                    g.rem_y *= max_rem / rm;
+                }
+            } else {
+                g.look_idle += dt;
+                g.vx *= expf(-dt / 0.03f);
+                g.vy *= expf(-dt / 0.03f);
+                // Holding thumb stationary acts as an immediate brake
+                if (g.look_idle > 0.025f) {
+                    float brake = expf(-dt / 0.02f);
+                    g.rem_x *= brake;
+                    g.rem_y *= brake;
+                }
             }
+        }
+    }
+    {
+        float rem = hypotf(g.rem_x, g.rem_y);
+        if (rem > 0.4f) {
+            const float max_step = kLookPointsPerSec * dt;
+            float frac = std::min(1.0f, rem / max_step);
+            float o = kLookFloor + (1.0f - kLookFloor) * frac;
+            t.rx = (g.rem_x / rem) * o;
+            t.ry = -(g.rem_y / rem) * o;
+            float consumed = std::min(rem, max_step);
+            float keep = (rem - consumed) / rem;
+            g.rem_x *= keep;
+            g.rem_y *= keep;
+        } else {
+            g.rem_x = g.rem_y = 0.0f;
         }
     }
     if (g.macro_id != 0) macro_step(t);
@@ -729,6 +759,8 @@ void event(const SDL_Event& e) {
             g.look = true, g.look_id = f.fingerID;
             g.lpx = x, g.lpy = y;
             g.vx = g.vy = 0;
+            g.rem_x = g.rem_y = 0;
+            g.look_idle = 0;
         }
         g.fingers.push_back(n);
     } else if (!fg) {
@@ -739,7 +771,7 @@ void event(const SDL_Event& e) {
         else if (fg->role == kCtrl && g.ctrls[fg->ctrl].dpad) fg->dir = dpad_dir(g.ctrls[fg->ctrl].d, x, y);
     } else {  // up / canceled
         if (fg->role == kStick) g.stick = false;
-        if (fg->role == kLook) g.look = false, g.vx = g.vy = 0;
+        if (fg->role == kLook) g.look = false, g.vx = g.vy = 0, g.look_idle = 0;
         g.fingers.erase(g.fingers.begin() + (fg - g.fingers.data()));
     }
 }
