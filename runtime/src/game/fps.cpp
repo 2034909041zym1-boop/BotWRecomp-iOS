@@ -182,3 +182,8 @@ float camera_speed_mult();
 BOTW_HOOK(0x02e5c2b4) {
     c->f[1] *= touch::camera_speed_mult();
 }
+// Pitch (up/down) camera paths only call 0x02e5f0a4 (not 0x02e5c254) and multiply into f23 right after; scale them equally.
+BOTW_HOOK(0x02be8e20) { c->f[23] *= touch::camera_speed_mult(); }
+BOTW_HOOK(0x02be8e90) { c->f[23] *= touch::camera_speed_mult(); }
+BOTW_HOOK(0x02bf5dac) { c->f[23] *= touch::camera_speed_mult(); }
+BOTW_HOOK(0x02bf5e18) { c->f[23] *= touch::camera_speed_mult(); }
