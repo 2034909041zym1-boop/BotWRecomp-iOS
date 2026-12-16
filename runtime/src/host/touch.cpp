@@ -49,7 +49,7 @@ namespace {
 // Feel. Distances in points (pixels / u).
 constexpr float kStickRadius = 54;     // floating stick drag radius
 constexpr float kStickDead = 0.10f;    // radial dead zone, fraction of the radius
-constexpr float kLookRefSpeed = 560.0f;   // pt/s for 1.0 stick deflection at 1.0x sensitivity
+constexpr float kLookRefSpeed = 480.0f;   // pt/s for 1.0 stick deflection at 1.0x sensitivity
 constexpr float kLookGameDead = 0.14f;    // clears BotW's right-stick deadzone
 constexpr float kLookTau = 0.016f;        // velocity smoothing time constant while dragging, seconds
 constexpr float kLookHoldSec = 0.035f;    // hold velocity across 60/120Hz touch intervals before decaying
@@ -66,6 +66,7 @@ std::atomic<float> g_look_sens{1.6f};
 std::atomic<bool> g_look_accel{true};
 std::atomic<float> g_alpha{0.75f};
 std::atomic<bool> g_macro_btns{true};
+std::atomic<float> g_cam_speed_mult{1.0f};
 #if defined(__APPLE__) && TARGET_OS_IOS
 std::atomic<bool> g_touchscreen{true};
 #else
@@ -224,6 +225,7 @@ void release_all() {
     g.vx = g.vy = 0;
     g.look_idle = 0;
     g.macro_id = 0;
+    g_cam_speed_mult.store(1.0f, std::memory_order_relaxed);
 }
 
 void add(DrawItem::Shape shape, float x, float y, float r, float hh, const char* label, uint32_t mask,
@@ -393,6 +395,7 @@ input::PadState contribution(float dt) {
             t.ly = -vy / m * o;
         }
     }
+    float cam_mult = 1.0f;
     if (g.look) {
         if (Finger* f = find(g.look_id)) {
             float dx = (f->x - g.lpx) / g.u, dy = (f->y - g.lpy) / g.u;
@@ -417,21 +420,21 @@ input::PadState contribution(float dt) {
                 const float sens = std::clamp(g_look_sens.load(), 0.5f, 5.0f);
                 const float v_full = kLookRefSpeed / sens;
                 const float u = sp / v_full;
-                float o;
-                if (g_look_accel.load()) {
-                    const float uc = std::min(u, 2.6f);
-                    const float gain = (uc <= 1.0f) ? powf(uc, 1.35f) : (1.0f + (uc - 1.0f) * 1.9f);
-                    o = std::min(4.2f, kLookGameDead + (1.0f - kLookGameDead) * gain);
-                } else {
-                    o = std::clamp(kLookGameDead + (1.0f - kLookGameDead) * u, 0.0f, 1.5f);
-                }
+                const float o = std::clamp(kLookGameDead + (1.0f - kLookGameDead) * std::min(u, 1.0f), 0.0f, 1.0f);
                 t.rx = (g.vx / sp) * o;
                 t.ry = -(g.vy / sp) * o;
+                if (g_look_accel.load()) {
+                    if (u <= 0.5f) cam_mult = 0.75f + 0.50f * u;
+                    else cam_mult = 1.0f + std::min(u - 0.5f, 3.0f) * 1.5f;  // up to 5.5x on fast flicks
+                } else {
+                    cam_mult = std::clamp(0.8f + sens * 0.35f, 0.8f, 2.55f);
+                }
             } else {
                 g.vx = g.vy = 0.0f;
             }
         }
     }
+    g_cam_speed_mult.store(cam_mult, std::memory_order_relaxed);
     if (g.macro_id != 0) macro_step(t);
     return t;
 }
@@ -782,6 +785,7 @@ void apply(input::PadState& s) {
         if (was_hidden) g.stick = g.look = false, g.vx = g.vy = 0, g.macro_id = 0;
     }
     if (!vis || g_hidden) {
+        g_cam_speed_mult.store(1.0f, std::memory_order_relaxed);
         input::PadState t{};
         if (g.macro_id != 0) {
             macro_step(t);
@@ -803,6 +807,10 @@ void apply(input::PadState& s) {
     s.ly += t.ly;
     s.rx += t.rx;
     s.ry += t.ry;
+}
+
+float camera_speed_mult() {
+    return g_cam_speed_mult.load(std::memory_order_relaxed);
 }
 
 DrawState draw_state() {

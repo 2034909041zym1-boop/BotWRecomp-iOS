@@ -174,3 +174,11 @@ BOTW_HOOK(0x031d2d2c) {
 BOTW_HOOK(0x031d3798) {
     if (g_cap30 && mem::r32(c->r[30] + 0x274) == g_cap_event) g_cap30 = false;
 }
+
+namespace touch {
+float camera_speed_mult();
+}
+// Dynamic touch camera speed boost: 0x02e5c254 returns StickSensitivity float in f1; 0x02e5c2b4 is lwz r0, 0x1c(r1) before blr.
+BOTW_HOOK(0x02e5c2b4) {
+    c->f[1] *= touch::camera_speed_mult();
+}

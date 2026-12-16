@@ -20,5 +20,6 @@ void trigger_windbomb();              // toggle WB macro (e.g. gamepad LB+RB sho
 bool active();                        // controls currently shown and live
 void event(const SDL_Event& e);       // SDL_EVENT_FINGER_* (host main thread)
 void apply(input::PadState& s);       // add virtual buttons / sticks (host main thread, every loop)
+float camera_speed_mult();            // dynamic camera angular speed multiplier for touch swipes
 void draw();                          // GPU thread, inside the overlay's ImGui frame
 }  // namespace touch
