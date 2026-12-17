@@ -23,9 +23,6 @@
 #include "Cafe/HW/Latte/Core/FetchShader.h"
 #include "Cafe/HW/Latte/Core/LatteConst.h"
 #include "config/CemuConfig.h"
-#include "../../../../../../src/log.h"
-#include <algorithm>
-#include <unordered_map>
 
 #define IMGUI_IMPL_METAL_CPP
 #include "imgui/imgui_extension.h"
@@ -306,36 +303,6 @@ MetalRenderer::MetalRenderer() : Renderer(RendererAPI::Metal)
     // HACK: for some reason, this variable ends up being initialized to some garbage data, even though its declared as bool m_captureFrame = false;
     m_occlusionQuery.m_lastCommandBuffer = nullptr;
     m_captureFrame = false;
-
-    // Initialize Metal timestamp counter sampling for per-pass GPU profiling
-    if (m_device->supportsCounterSampling(MTL::CounterSamplingPointAtStageBoundary))
-    {
-        NS_STACK_SCOPED NS::Array* sets = m_device->counterSets();
-        if (sets)
-        {
-            MTL::CounterSet* tsSet = nullptr;
-            for (NS::UInteger i = 0; i < sets->count(); i++)
-            {
-                auto* cs = static_cast<MTL::CounterSet*>(sets->object(i));
-                if (cs && cs->name()->isEqualToString(MTL::CommonCounterSetTimestamp))
-                {
-                    tsSet = cs;
-                    break;
-                }
-            }
-            if (tsSet)
-            {
-                NS_STACK_SCOPED auto* desc = MTL::CounterSampleBufferDescriptor::alloc()->init();
-                desc->setCounterSet(tsSet);
-                desc->setStorageMode(MTL::StorageModeShared);
-                desc->setSampleCount(2048);
-                NS::Error* csErr = nullptr;
-                m_profSampleBuf = m_device->newCounterSampleBuffer(desc, &csErr);
-                if (m_profSampleBuf)
-                    LOG("[gpu-prof] Metal timestamp counter sampling ready");
-            }
-        }
-    }
 }
 
 MetalRenderer::~MetalRenderer()
@@ -361,17 +328,6 @@ MetalRenderer::~MetalRenderer()
         m_spatialScalerOutput = nullptr;
     }
 #endif
-
-    if (m_profWaitCmdBuf)
-    {
-        m_profWaitCmdBuf->release();
-        m_profWaitCmdBuf = nullptr;
-    }
-    if (m_profSampleBuf)
-    {
-        m_profSampleBuf->release();
-        m_profSampleBuf = nullptr;
-    }
 
     delete m_frameGen;
     delete m_outputShaderCache;
@@ -477,18 +433,6 @@ void MetalRenderer::SwapBuffers(bool swapTV, bool swapDRC)
 
     // Reset the command buffers (they are released by TemporaryBufferAllocator)
     CommitCommandBuffer();
-
-    if (m_profActive)
-    {
-        m_profActive = false;
-        m_profPendingResolve = true;
-        if (m_profWaitCmdBuf) { m_profWaitCmdBuf->release(); m_profWaitCmdBuf = nullptr; }
-        if (m_currentCommandBuffer.m_commandBuffer)
-            m_profWaitCmdBuf = m_currentCommandBuffer.m_commandBuffer->retain();
-    }
-    ProfTryResolve();
-    m_profFrameCounter++;
-    ProfBeginFrameIfReady();
 
     if (botw_is_background())
         botw_wait_while_background();
@@ -782,11 +726,17 @@ void MetalRenderer::DrawBackbufferTexture(MTL::Texture* presentTexture, Renderer
     }
 #endif
 
+    auto* target = layer.GetDrawable()->texture();
+    const bool coversFullDrawable =
+        (imageX <= 0 && imageY <= 0 &&
+         imageX + imageWidth >= (sint32)target->width() &&
+         imageY + imageHeight >= (sint32)target->height());
+
     NS_STACK_SCOPED MTL::RenderPassDescriptor* renderPassDescriptor = MTL::RenderPassDescriptor::alloc()->init();
     auto colorAttachment = renderPassDescriptor->colorAttachments()->object(0);
-    colorAttachment->setTexture(layer.GetDrawable()->texture());
+    colorAttachment->setTexture(target);
     colorAttachment->setClearColor(MTL::ClearColor(0.0, 0.0, 0.0, 1.0));
-    colorAttachment->setLoadAction(MTL::LoadActionClear);
+    colorAttachment->setLoadAction(coversFullDrawable ? MTL::LoadActionDontCare : MTL::LoadActionClear);
     colorAttachment->setStoreAction(MTL::StoreActionStore);
 
     auto renderCommandEncoder = GetTemporaryRenderCommandEncoder(renderPassDescriptor);
@@ -834,8 +784,8 @@ void MetalRenderer::DrawBackbufferTexture(MTL::Texture* presentTexture, Renderer
     }
 
     renderCommandEncoder->drawPrimitives(MTL::PrimitiveTypeTriangle, NS::UInteger(0), NS::UInteger(3));
-
-    EndEncoding();
+    // Leave the encoder open so ImguiBegin/ImguiEnd can draw into the same 2622x1206 render pass
+    // without a redundant StoreActionStore + LoadActionLoad round-trip on the drawable.
 }
 
 bool MetalRenderer::BeginFrame(bool mainWindow)
@@ -1553,14 +1503,6 @@ void MetalRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32 
   		encoderState.m_renderPipelineState = pipelineObj->m_pipeline;
    	}
 
-    if (m_profActive && !m_profPasses.empty())
-    {
-        auto& p = m_profPasses.back();
-        p.draws++;
-        if (p.vsHash == 0 && vertexShader) p.vsHash = vertexShader->baseHash;
-        if (p.psHash == 0 && pixelShader) p.psHash = pixelShader->baseHash;
-    }
-
 	// Depth stencil state
 
 	// Disable depth write when there is no depth attachment
@@ -2101,33 +2043,6 @@ MTL::RenderCommandEncoder* MetalRenderer::GetTemporaryRenderCommandEncoder(MTL::
 
     auto commandBuffer = GetCommandBuffer();
 
-    if (m_profActive && m_profSampleBuf && m_profSampleCount + 2 <= 2048)
-    {
-        auto* sba = renderPassDescriptor->sampleBufferAttachments()->object(0);
-        sba->setSampleBuffer(m_profSampleBuf);
-        sba->setStartOfVertexSampleIndex(m_profSampleCount);
-        sba->setEndOfFragmentSampleIndex(m_profSampleCount + 1);
-        uint16_t tw = 0, th = 0, tfmt = 0;
-        if (auto* ca = renderPassDescriptor->colorAttachments()->object(0); ca && ca->texture())
-        {
-            tw = (uint16_t)ca->texture()->width();
-            th = (uint16_t)ca->texture()->height();
-            tfmt = (uint16_t)ca->texture()->pixelFormat();
-        }
-        else if (auto* da = renderPassDescriptor->depthAttachment(); da && da->texture())
-        {
-            tw = (uint16_t)da->texture()->width();
-            th = (uint16_t)da->texture()->height();
-            tfmt = (uint16_t)da->texture()->pixelFormat();
-        }
-        m_profPasses.push_back({m_profSampleCount, tw, th, tfmt, 0, 0, 0, 0, 0, "temp"});
-        m_profSampleCount += 2;
-    }
-    else if (m_profSampleBuf)
-    {
-        renderPassDescriptor->sampleBufferAttachments()->object(0)->setSampleBuffer(nullptr);
-    }
-
     auto pool = NS::AutoreleasePool::alloc()->init();
     auto renderCommandEncoder = commandBuffer->renderCommandEncoder(renderPassDescriptor)->retain();
     pool->release();
@@ -2193,49 +2108,8 @@ MTL::RenderCommandEncoder* MetalRenderer::GetRenderCommandEncoder(bool forceRecr
 
     auto commandBuffer = GetCommandBuffer();
 
-    auto* rpDesc = m_state.m_activeFBO.m_fbo->GetRenderPassDescriptor();
-    if (m_profActive && m_profSampleBuf && m_profSampleCount + 2 <= 2048)
-    {
-        auto* sba = rpDesc->sampleBufferAttachments()->object(0);
-        sba->setSampleBuffer(m_profSampleBuf);
-        sba->setStartOfVertexSampleIndex(m_profSampleCount);
-        sba->setEndOfFragmentSampleIndex(m_profSampleCount + 1);
-        uint16_t tw = 0, th = 0, tfmt = 0;
-        uint8_t cmask = 0, hasD = 0;
-        for (int ci = 0; ci < 8; ci++)
-        {
-            auto* tv = m_state.m_activeFBO.m_fbo->colorBuffer[ci].texture;
-            if (!tv) continue;
-            cmask |= (1u << ci);
-            if (tw == 0)
-            {
-                sint32 ew = 0, eh = 0;
-                tv->baseTexture->GetEffectiveSize(ew, eh, tv->firstMip);
-                tw = (uint16_t)ew; th = (uint16_t)eh;
-                tfmt = (uint16_t)tv->baseTexture->format;
-            }
-        }
-        if (auto* dv = m_state.m_activeFBO.m_fbo->depthBuffer.texture)
-        {
-            hasD = 1;
-            if (tw == 0)
-            {
-                sint32 ew = 0, eh = 0;
-                dv->baseTexture->GetEffectiveSize(ew, eh, dv->firstMip);
-                tw = (uint16_t)ew; th = (uint16_t)eh;
-                tfmt = (uint16_t)dv->baseTexture->format;
-            }
-        }
-        m_profPasses.push_back({m_profSampleCount, tw, th, tfmt, cmask, hasD, 0, 0, 0, "fbo"});
-        m_profSampleCount += 2;
-    }
-    else if (m_profSampleBuf)
-    {
-        rpDesc->sampleBufferAttachments()->object(0)->setSampleBuffer(nullptr);
-    }
-
     auto pool = NS::AutoreleasePool::alloc()->init();
-    auto renderCommandEncoder = commandBuffer->renderCommandEncoder(rpDesc)->retain();
+    auto renderCommandEncoder = commandBuffer->renderCommandEncoder(m_state.m_activeFBO.m_fbo->GetRenderPassDescriptor())->retain();
     pool->release();
 #ifdef CEMU_DEBUG_ASSERT
     renderCommandEncoder->setLabel(GetLabel("Render command encoder", renderCommandEncoder));
@@ -2786,83 +2660,6 @@ void MetalRenderer::EnsureImGuiBackend()
     {
         ImGui_ImplMetal_Init(m_device);
         //ImGui_ImplMetal_CreateFontsTexture(m_device);
-    }
-}
-
-void MetalRenderer::ProfBeginFrameIfReady()
-{
-    if (!m_profSampleBuf || m_profActive || m_profPendingResolve) return;
-    if (m_profResolveCount >= 8) return;
-    if (m_profFrameCounter < 450 || (m_profFrameCounter % 150) != 0) return;
-    m_profPasses.clear();
-    m_profSampleCount = 0;
-    m_profActive = true;
-}
-
-void MetalRenderer::ProfTryResolve()
-{
-    if (!m_profPendingResolve || !m_profSampleBuf) return;
-    if (m_profWaitCmdBuf &&
-        m_profWaitCmdBuf->status() != MTL::CommandBufferStatusCompleted &&
-        m_profWaitCmdBuf->status() != MTL::CommandBufferStatusError)
-        return;
-
-    m_profPendingResolve = false;
-    if (m_profWaitCmdBuf) { m_profWaitCmdBuf->release(); m_profWaitCmdBuf = nullptr; }
-
-    if (m_profSampleCount < 2 || m_profPasses.empty()) return;
-
-    NS_STACK_SCOPED NS::Data* data = m_profSampleBuf->resolveCounterRange(NS::Range::Make(0, m_profSampleCount));
-    if (!data || data->length() < m_profSampleCount * sizeof(MTL::CounterResultTimestamp)) return;
-
-    const auto* ts = static_cast<const MTL::CounterResultTimestamp*>(data->mutableBytes());
-
-    struct Agg {
-        uint32_t passes = 0;
-        uint32_t draws = 0;
-        double ms = 0.0;
-        uint16_t w = 0, h = 0, fmt = 0;
-        uint8_t cmask = 0, hasD = 0;
-        uint64_t vs = 0, ps = 0;
-        const char* tag = "";
-    };
-    std::unordered_map<uint64_t, Agg> byGroup;
-    double totalMs = 0.0;
-    uint32_t totalDraws = 0;
-    for (const auto& p : m_profPasses)
-    {
-        uint64_t t0 = ts[p.sampleIdx].timestamp;
-        uint64_t t1 = ts[p.sampleIdx + 1].timestamp;
-        double ms = (t1 > t0) ? (double)(t1 - t0) * 1e-6 : 0.0;
-        totalMs += ms;
-        totalDraws += p.draws;
-        uint64_t key = ((uint64_t)p.w << 48) ^ ((uint64_t)p.h << 32) ^ ((uint64_t)p.fmt << 16) ^
-                       ((uint64_t)p.cMask << 8) ^ p.hasDepth ^ (p.psHash * 0x9e3779b97f4a7c15ULL);
-        auto& a = byGroup[key];
-        if (a.passes == 0) {
-            a.w = p.w; a.h = p.h; a.fmt = p.fmt; a.cmask = p.cMask; a.hasD = p.hasDepth;
-            a.vs = p.vsHash; a.ps = p.psHash; a.tag = p.tag;
-        }
-        a.passes++;
-        a.draws += p.draws;
-        a.ms += ms;
-    }
-    std::vector<Agg> sorted;
-    sorted.reserve(byGroup.size());
-    for (auto& kv : byGroup) sorted.push_back(kv.second);
-    std::sort(sorted.begin(), sorted.end(), [](const Agg& x, const Agg& y) { return x.ms > y.ms; });
-
-    m_profResolveCount++;
-    LOG("[gpu-prof #%u] frame=%u passes=%zu draws=%u sum_render_ms=%.2f",
-        m_profResolveCount, m_profFrameCounter, m_profPasses.size(), totalDraws, totalMs);
-    const size_t lim = std::min<size_t>(sorted.size(), 18);
-    for (size_t i = 0; i < lim; i++)
-    {
-        const auto& a = sorted[i];
-        LOG("[gpu-prof]   #%02zu %6.2fms (%4.1f%%) p=%3u d=%4u %s %ux%u fmt=%04x cm=%02x d=%u vs=%016llx ps=%016llx",
-            i + 1, a.ms, totalMs > 0.0 ? (a.ms * 100.0 / totalMs) : 0.0,
-            a.passes, a.draws, a.tag, a.w, a.h, a.fmt, a.cmask, a.hasD,
-            (unsigned long long)a.vs, (unsigned long long)a.ps);
     }
 }
 

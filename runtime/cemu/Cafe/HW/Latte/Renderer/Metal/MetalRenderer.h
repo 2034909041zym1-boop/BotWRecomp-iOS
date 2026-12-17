@@ -596,29 +596,6 @@ private:
 
 	void EnsureImGuiBackend();
 
-	// Read-only per-pass GPU profiler (samples 1 frame every 150 frames)
-	struct ProfPassInfo {
-		uint32_t sampleIdx;
-		uint16_t w, h;
-		uint16_t fmt;
-		uint8_t cMask;
-		uint8_t hasDepth;
-		uint32_t draws;
-		uint64_t vsHash;
-		uint64_t psHash;
-		const char* tag;
-	};
-	MTL::CounterSampleBuffer* m_profSampleBuf = nullptr;
-	MTL::CommandBuffer* m_profWaitCmdBuf = nullptr;
-	bool m_profActive = false;
-	bool m_profPendingResolve = false;
-	uint32_t m_profFrameCounter = 0;
-	uint32_t m_profResolveCount = 0;
-	uint32_t m_profSampleCount = 0;
-	std::vector<ProfPassInfo> m_profPasses;
-	void ProfTryResolve();
-	void ProfBeginFrameIfReady();
-
 	// GPU capture
 	void StartCapture();
 	void EndCapture();
