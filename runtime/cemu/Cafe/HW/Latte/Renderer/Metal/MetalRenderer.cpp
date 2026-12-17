@@ -250,7 +250,7 @@ MetalRenderer::MetalRenderer() : Renderer(RendererAPI::Metal)
     // but keep it high enough on iOS TBDR GPUs to avoid excessive mid-frame command buffer splits.
     if (m_memoryManager->NeedsReducedLatency())
 #if TARGET_OS_IOS
-        m_defaultCommitTreshlod = 512;
+        m_defaultCommitTreshlod = 1536;
 #else
         m_defaultCommitTreshlod = 64;
 #endif

@@ -254,99 +254,97 @@ struct VertexOut {
     float2 uv;
 };
 
-static inline float fxaaLuma(float3 c) {
-    return dot(c, float3(0.299f, 0.587f, 0.114f));
+static inline half fxaaLuma(half3 c) {
+    return dot(c, half3(0.299h, 0.587h, 0.114h));
 }
 
-static inline float4 sampleFXAA(texture2d<float> tex, sampler s, float2 uv, float2 rcpFrame) {
-    float3 rgbM  = tex.sample(s, uv).rgb;
-    float3 rgbN  = tex.sample(s, uv + float2( 0.0f, -1.0f) * rcpFrame).rgb;
-    float3 rgbS  = tex.sample(s, uv + float2( 0.0f,  1.0f) * rcpFrame).rgb;
-    float3 rgbW  = tex.sample(s, uv + float2(-1.0f,  0.0f) * rcpFrame).rgb;
-    float3 rgbE  = tex.sample(s, uv + float2( 1.0f,  0.0f) * rcpFrame).rgb;
+static inline half4 sampleFXAAWithNeighbors(texture2d<half> tex, sampler s, float2 uv, float2 rcpFrame,
+                                            thread half3& outN, thread half3& outS, thread half3& outW, thread half3& outE) {
+    half3 rgbM = tex.sample(s, uv).rgb;
+    outN = tex.sample(s, uv + float2( 0.0f, -1.0f) * rcpFrame).rgb;
+    outS = tex.sample(s, uv + float2( 0.0f,  1.0f) * rcpFrame).rgb;
+    outW = tex.sample(s, uv + float2(-1.0f,  0.0f) * rcpFrame).rgb;
+    outE = tex.sample(s, uv + float2( 1.0f,  0.0f) * rcpFrame).rgb;
 
-    float lumaM = fxaaLuma(rgbM);
-    float lumaN = fxaaLuma(rgbN);
-    float lumaS = fxaaLuma(rgbS);
-    float lumaW = fxaaLuma(rgbW);
-    float lumaE = fxaaLuma(rgbE);
+    half lumaM = fxaaLuma(rgbM);
+    half lumaN = fxaaLuma(outN);
+    half lumaS = fxaaLuma(outS);
+    half lumaW = fxaaLuma(outW);
+    half lumaE = fxaaLuma(outE);
 
     // Protect 1px-thin UI strokes and crisp glyphs from diagonal FXAA blurring
-    bool thinStrokeH = (lumaM - max(lumaW, lumaE) > 0.18f) || (min(lumaW, lumaE) - lumaM > 0.18f);
-    bool thinStrokeV = (lumaM - max(lumaN, lumaS) > 0.18f) || (min(lumaN, lumaS) - lumaM > 0.18f);
+    bool thinStrokeH = (lumaM - max(lumaW, lumaE) > half(0.18h)) || (min(lumaW, lumaE) - lumaM > half(0.18h));
+    bool thinStrokeV = (lumaM - max(lumaN, lumaS) > half(0.18h)) || (min(lumaN, lumaS) - lumaM > half(0.18h));
     if (thinStrokeH || thinStrokeV) {
-        return float4(rgbM, 0.0f);
+        return half4(rgbM, half(0.0h));
     }
 
-    float3 rgbNW = tex.sample(s, uv + float2(-1.0f, -1.0f) * rcpFrame).rgb;
-    float3 rgbNE = tex.sample(s, uv + float2( 1.0f, -1.0f) * rcpFrame).rgb;
-    float3 rgbSW = tex.sample(s, uv + float2(-1.0f,  1.0f) * rcpFrame).rgb;
-    float3 rgbSE = tex.sample(s, uv + float2( 1.0f,  1.0f) * rcpFrame).rgb;
+    half3 rgbNW = tex.sample(s, uv + float2(-1.0f, -1.0f) * rcpFrame).rgb;
+    half3 rgbNE = tex.sample(s, uv + float2( 1.0f, -1.0f) * rcpFrame).rgb;
+    half3 rgbSW = tex.sample(s, uv + float2(-1.0f,  1.0f) * rcpFrame).rgb;
+    half3 rgbSE = tex.sample(s, uv + float2( 1.0f,  1.0f) * rcpFrame).rgb;
 
-    float lumaNW = fxaaLuma(rgbNW);
-    float lumaNE = fxaaLuma(rgbNE);
-    float lumaSW = fxaaLuma(rgbSW);
-    float lumaSE = fxaaLuma(rgbSE);
+    half lumaNW = fxaaLuma(rgbNW);
+    half lumaNE = fxaaLuma(rgbNE);
+    half lumaSW = fxaaLuma(rgbSW);
+    half lumaSE = fxaaLuma(rgbSE);
 
-    float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
-    float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
-    float range = lumaMax - lumaMin;
+    half lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+    half lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
+    half range = lumaMax - lumaMin;
 
-    if (range < max(0.0416f, lumaMax * 0.125f)) {
-        return float4(rgbM, 0.0f);
+    if (range < max(half(0.0416h), lumaMax * half(0.125h))) {
+        return half4(rgbM, half(0.0h));
     }
 
     float2 dir;
-    dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
-    dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
+    dir.x = -float((lumaNW + lumaNE) - (lumaSW + lumaSE));
+    dir.y =  float((lumaNW + lumaSW) - (lumaNE + lumaSE));
 
-    float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.03125f, 1.0f / 128.0f);
+    float dirReduce = max(float(lumaNW + lumaNE + lumaSW + lumaSE) * 0.03125f, 1.0f / 128.0f);
     float rcpDirMin = 1.0f / (min(abs(dir.x), abs(dir.y)) + dirReduce);
     dir = clamp(dir * rcpDirMin, float2(-8.0f), float2(8.0f)) * rcpFrame;
 
-    float3 rgbA = 0.5f * (
+    half3 rgbA = half(0.5h) * (
         tex.sample(s, uv + dir * (1.0f / 3.0f - 0.5f)).rgb +
         tex.sample(s, uv + dir * (2.0f / 3.0f - 0.5f)).rgb);
-    float3 rgbB = rgbA * 0.5f + 0.25f * (
+    half3 rgbB = rgbA * half(0.5h) + half(0.25h) * (
         tex.sample(s, uv + dir * -0.5f).rgb +
         tex.sample(s, uv + dir *  0.5f).rgb);
 
-    float lumaB = fxaaLuma(rgbB);
-    float3 res = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
-    return float4(res, clamp(range * 2.5f, 0.0f, 1.0f));
+    half lumaB = fxaaLuma(rgbB);
+    half3 res = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+    return half4(res, clamp(range * half(2.5h), half(0.0h), half(1.0h)));
 }
 )";
 
 const std::string RendererOutputShader::s_fxaa_shader_source_mtl = std::string(kFxaaCommonMtl) +
 R"(
-fragment float4 main0(VertexOut in [[stage_in]], texture2d<float> textureSrc [[texture(0)]], sampler samplr [[sampler(0)]]) {
+fragment half4 main0(VertexOut in [[stage_in]], texture2d<half> textureSrc [[texture(0)]], sampler samplr [[sampler(0)]]) {
     float2 rcpFrame = float2(1.0f) / float2(textureSrc.get_width(), textureSrc.get_height());
-    return float4(sampleFXAA(textureSrc, samplr, in.uv, rcpFrame).rgb, 1.0f);
+    half3 n, s, w, e;
+    return half4(sampleFXAAWithNeighbors(textureSrc, samplr, in.uv, rcpFrame, n, s, w, e).rgb, half(1.0h));
 }
 )";
 
 const std::string RendererOutputShader::s_fxaa_cas_shader_source_mtl = std::string(kFxaaCommonMtl) +
 R"(
-fragment float4 main0(VertexOut in [[stage_in]], texture2d<float> textureSrc [[texture(0)]], sampler samplr [[sampler(0)]]) {
+fragment half4 main0(VertexOut in [[stage_in]], texture2d<half> textureSrc [[texture(0)]], sampler samplr [[sampler(0)]]) {
     float2 rcpFrame = float2(1.0f) / float2(textureSrc.get_width(), textureSrc.get_height());
-    float4 aa = sampleFXAA(textureSrc, samplr, in.uv, rcpFrame);
-    float3 c = aa.rgb;
+    half3 n, s, w, e;
+    half4 aa = sampleFXAAWithNeighbors(textureSrc, samplr, in.uv, rcpFrame, n, s, w, e);
+    half3 c = aa.rgb;
 
-    float3 n = textureSrc.sample(samplr, in.uv + float2( 0.0f, -1.0f) * rcpFrame).rgb;
-    float3 s = textureSrc.sample(samplr, in.uv + float2( 0.0f,  1.0f) * rcpFrame).rgb;
-    float3 w = textureSrc.sample(samplr, in.uv + float2(-1.0f,  0.0f) * rcpFrame).rgb;
-    float3 e = textureSrc.sample(samplr, in.uv + float2( 1.0f,  0.0f) * rcpFrame).rgb;
-
-    float3 mn = min(min(n, s), min(w, e));
-    float3 mx = max(max(n, s), max(w, e));
+    half3 mn = min(min(n, s), min(w, e));
+    half3 mx = max(max(n, s), max(w, e));
     mn = min(mn, c);
     mx = max(mx, c);
 
-    float3 amp = clamp(min(mn, float3(1.0f) - mx) / max(mx, float3(1e-5f)), float3(0.0f), float3(1.0f));
+    half3 amp = clamp(min(mn, half3(1.0h) - mx) / max(mx, half3(1e-4h)), half3(0.0h), half3(1.0h));
     amp = sqrt(amp);
-    float3 weight = amp * (-0.165f);
-    float3 sharpened = clamp((c + (n + s + w + e) * weight) / (float3(1.0f) + 4.0f * weight), float3(0.0f), float3(1.0f));
-    return float4(sharpened, 1.0f);
+    half3 weight = amp * half(-0.165h);
+    half3 sharpened = clamp((c + (n + s + w + e) * weight) / (half3(1.0h) + half(4.0h) * weight), half3(0.0h), half3(1.0h));
+    return half4(sharpened, half(1.0h));
 }
 )";
 
@@ -359,25 +357,25 @@ struct VertexOut {
     float2 uv;
 };
 
-fragment float4 main0(VertexOut in [[stage_in]], texture2d<float> textureSrc [[texture(0)]], sampler samplr [[sampler(0)]]) {
+fragment half4 main0(VertexOut in [[stage_in]], texture2d<half> textureSrc [[texture(0)]], sampler samplr [[sampler(0)]]) {
     float2 rcpFrame = float2(1.0f) / float2(textureSrc.get_width(), textureSrc.get_height());
-    float3 c = textureSrc.sample(samplr, in.uv).rgb;
+    half3 c = textureSrc.sample(samplr, in.uv).rgb;
 
-    float3 n = textureSrc.sample(samplr, in.uv + float2( 0.0f, -1.0f) * rcpFrame).rgb;
-    float3 s = textureSrc.sample(samplr, in.uv + float2( 0.0f,  1.0f) * rcpFrame).rgb;
-    float3 w = textureSrc.sample(samplr, in.uv + float2(-1.0f,  0.0f) * rcpFrame).rgb;
-    float3 e = textureSrc.sample(samplr, in.uv + float2( 1.0f,  0.0f) * rcpFrame).rgb;
+    half3 n = textureSrc.sample(samplr, in.uv + float2( 0.0f, -1.0f) * rcpFrame).rgb;
+    half3 s = textureSrc.sample(samplr, in.uv + float2( 0.0f,  1.0f) * rcpFrame).rgb;
+    half3 w = textureSrc.sample(samplr, in.uv + float2(-1.0f,  0.0f) * rcpFrame).rgb;
+    half3 e = textureSrc.sample(samplr, in.uv + float2( 1.0f,  0.0f) * rcpFrame).rgb;
 
-    float3 mn = min(min(n, s), min(w, e));
-    float3 mx = max(max(n, s), max(w, e));
+    half3 mn = min(min(n, s), min(w, e));
+    half3 mx = max(max(n, s), max(w, e));
     mn = min(mn, c);
     mx = max(mx, c);
 
-    float3 amp = clamp(min(mn, float3(1.0f) - mx) / max(mx, float3(1e-5f)), float3(0.0f), float3(1.0f));
+    half3 amp = clamp(min(mn, half3(1.0h) - mx) / max(mx, half3(1e-4h)), half3(0.0h), half3(1.0h));
     amp = sqrt(amp);
-    float3 weight = amp * (-0.175f);
-    float3 sharpened = clamp((c + (n + s + w + e) * weight) / (float3(1.0f) + 4.0f * weight), float3(0.0f), float3(1.0f));
-    return float4(sharpened, 1.0f);
+    half3 weight = amp * half(-0.175h);
+    half3 sharpened = clamp((c + (n + s + w + e) * weight) / (half3(1.0h) + half(4.0h) * weight), half3(0.0h), half3(1.0h));
+    return half4(sharpened, half(1.0h));
 }
 )";
 
