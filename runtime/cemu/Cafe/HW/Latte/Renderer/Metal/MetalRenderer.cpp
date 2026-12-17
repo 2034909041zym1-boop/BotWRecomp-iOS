@@ -23,8 +23,6 @@
 #include "Cafe/HW/Latte/Core/FetchShader.h"
 #include "Cafe/HW/Latte/Core/LatteConst.h"
 #include "config/CemuConfig.h"
-#include "../../../../../../src/log.h"
-#include <unordered_set>
 
 #define IMGUI_IMPL_METAL_CPP
 #include "imgui/imgui_extension.h"
@@ -248,9 +246,14 @@ MetalRenderer::MetalRenderer() : Renderer(RendererAPI::Metal)
     m_depthStencilCache = new MetalDepthStencilCache(this);
     m_samplerCache = new MetalSamplerCache(this);
 
-    // Lower the commit treshold when buffer cache needs reduced latency
+    // Lower the commit treshold when buffer cache needs reduced latency,
+    // but keep it high enough on iOS TBDR GPUs to avoid excessive mid-frame command buffer splits.
     if (m_memoryManager->NeedsReducedLatency())
+#if TARGET_OS_IOS
+        m_defaultCommitTreshlod = 512;
+#else
         m_defaultCommitTreshlod = 64;
+#endif
     else
         m_defaultCommitTreshlod = 640;
 
@@ -1693,76 +1696,6 @@ void MetalRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32 
 	if (usesGeometryShader && geometryShader)
 	    BindStageResources(renderCommandEncoder, geometryShader, usesGeometryShader);
 	BindStageResources(renderCommandEncoder, pixelShader, usesGeometryShader);
-
-	// Read-only diagnostic logging for 0.8x top-edge shadow cutoff investigation
-	if (m_state.m_activeFBO.m_fbo)
-	{
-		const uint64 vsH = vertexShader ? vertexShader->baseHash : 0;
-		const uint64 psH = pixelShader ? pixelShader->baseHash : 0;
-		const bool isShadowPass =
-			psH == 0x88133ee405eaae28ULL ||
-			vsH == 0x30c44ffef434ce5eULL ||
-			vsH == 0x6c824cdb33572219ULL ||
-			vsH == 0x3d7aeadf35ccf970ULL ||
-			vsH == 0x083930adf539d9b7ULL ||
-			vsH == 0x4a8f1fff48ea26e2ULL ||
-			vsH == 0x51fa659db827a3a7ULL ||
-			m_state.m_activeFBO.m_fbo->colorBuffer[5].texture != nullptr ||
-			((m_state.m_viewport.originY != 0.0 || m_state.m_scissor.y != 0) && m_state.m_viewport.height >= 200.0);
-		if (isShadowPass)
-		{
-			static std::unordered_set<uint64> s_shadowDiagSeen;
-			const uint64 key = vsH ^ (psH * 0x9e3779b97f4a7c15ULL) ^ ((uint64)m_state.m_scissor.y << 32) ^ ((uint64)(int)m_state.m_viewport.originY);
-			if (s_shadowDiagSeen.size() < 128 && s_shadowDiagSeen.insert(key).second)
-			{
-				float fc[4] = {};
-				LatteMRT::GetCurrentFragCoordScale(fc);
-				LOG("[shadow-diag] vs=%016llx ps=%016llx vp=(%.1f,%.1f %.1fx%.1f) sc=(%u,%u %ux%u) fc=(%.4f,%.4f)",
-					(unsigned long long)vsH, (unsigned long long)psH,
-					m_state.m_viewport.originX, m_state.m_viewport.originY,
-					m_state.m_viewport.width, m_state.m_viewport.height,
-					(unsigned)m_state.m_scissor.x, (unsigned)m_state.m_scissor.y,
-					(unsigned)m_state.m_scissor.width, (unsigned)m_state.m_scissor.height,
-					fc[0], fc[1]);
-				for (int ci = 0; ci < 8; ci++)
-				{
-					auto* tv = m_state.m_activeFBO.m_fbo->colorBuffer[ci].texture;
-					if (!tv) continue;
-					sint32 ew = 0, eh = 0;
-					tv->baseTexture->GetEffectiveSize(ew, eh, tv->firstMip);
-					LOG("[shadow-diag]   c[%d] real=%ux%u eff=%dx%d fmt=%04x mip=%d ow=%d",
-						ci, tv->baseTexture->width, tv->baseTexture->height, ew, eh,
-						(unsigned)tv->baseTexture->format, tv->firstMip,
-						(int)tv->baseTexture->overwriteInfo.hasResolutionOverwrite);
-				}
-				if (auto* dv = m_state.m_activeFBO.m_fbo->depthBuffer.texture)
-				{
-					sint32 ew = 0, eh = 0;
-					dv->baseTexture->GetEffectiveSize(ew, eh, dv->firstMip);
-					LOG("[shadow-diag]   depth real=%ux%u eff=%dx%d fmt=%04x mip=%d ow=%d",
-						dv->baseTexture->width, dv->baseTexture->height, ew, eh,
-						(unsigned)dv->baseTexture->format, dv->firstMip,
-						(int)dv->baseTexture->overwriteInfo.hasResolutionOverwrite);
-				}
-				if (pixelShader)
-				{
-					const sint32 tc = pixelShader->resourceMapping.getTextureCount();
-					for (int ti = 0; ti < tc; ti++)
-					{
-						const auto rel = pixelShader->resourceMapping.getRelativeTextureUnitFromRelativeBindingPoint(ti);
-						auto* tv = m_state.m_textures[rel + LATTE_CEMU_PS_TEX_UNIT_BASE];
-						if (!tv) continue;
-						sint32 ew = 0, eh = 0;
-						tv->baseTexture->GetEffectiveSize(ew, eh, tv->firstMip);
-						LOG("[shadow-diag]   psTex[%d] real=%ux%u eff=%dx%d fmt=%04x mip=%d ow=%d",
-							(int)rel, tv->baseTexture->width, tv->baseTexture->height, ew, eh,
-							(unsigned)tv->baseTexture->format, tv->firstMip,
-							(int)tv->baseTexture->overwriteInfo.hasResolutionOverwrite);
-					}
-				}
-			}
-		}
-	}
 
 	// Draw
 	if (usesGeometryShader)

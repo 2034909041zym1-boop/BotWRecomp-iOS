@@ -395,9 +395,12 @@ void apply_gfx_preset(int preset_idx) {
         s.fps = 60;
         s.scale = 1.0f;
         s.metalfx = 0;
-        s.frame_gen = 0;
-        s.grass_lod = 0;
-        cheats::push_toast("已应用预设：均衡畅玩 (60帧)");
+        s.frame_gen = 1;
+        s.shadow_half = 1;
+        s.aniso_4x = 1;
+        s.grass_lod = 1;
+        s.aa = 1;
+        cheats::push_toast("已应用预设：均衡畅玩 (1.0x+插帧)");
     } else {  // 极清画质
         s.fps = 60;
         s.scale = 1.0f;

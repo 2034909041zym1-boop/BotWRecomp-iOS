@@ -1336,13 +1336,6 @@ LatteTexture::LatteTexture(Latte::E_DIM dim, MPTR physAddress, MPTR physMipAddre
 		if (this->overwriteInfo.width != (int)width || this->overwriteInfo.height != (int)height)
 			LOG("[tex-ow] %ux%u fmt=%04x tile=%d -> %ux%u", width, height, (uint32)format, (int)tileMode, this->overwriteInfo.width, this->overwriteInfo.height);
 	}
-	else if (width >= 160 && height >= 90 && !Latte::IsCompressedFormat(format))
-	{
-		static std::unordered_set<uint64> s_unscaledSeen;
-		const uint64 ukey = ((uint64)width << 44) ^ ((uint64)height << 28) ^ ((uint64)(uint32)format << 8) ^ (uint64)(uint32)tileMode;
-		if (s_unscaledSeen.size() < 256 && s_unscaledSeen.insert(ukey).second)
-			LOG("[tex-unscaled] %ux%u fmt=%04x tile=%d depth=%u isDepth=%d", width, height, (uint32)format, (int)tileMode, depth, (int)isDepth);
-	}
 	// determine if this texture should ever be mirrored to CPU RAM
 	bool readbackLinear = this->tileMode == Latte::E_HWTILEMODE::TM_LINEAR_ALIGNED;
 	// small tiled render targets may be read by the CPU

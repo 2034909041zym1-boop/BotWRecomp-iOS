@@ -238,19 +238,25 @@ kernel void fg_interpolate(
     float2 uv = (float2(gid) + 0.5f) * invRes;
 
     half4 flow = flowTex.sample(samp, uv);
-    float2 v = float2(flow.xy) * invRes;
     half conf = flow.z;
+    half flowMag = length(flow.xy);
 
+    half4 cCurr = currTex.sample(samp, uv);
+    if (flowMag < half(0.35h) || conf < half(0.01h)) {
+        if (p.isSRGB != 0u) cCurr.rgb = linear_to_srgb(cCurr.rgb);
+        outTex.write(cCurr, gid);
+        return;
+    }
+
+    float2 v = float2(flow.xy) * invRes;
     float2 uv0 = clamp(uv - 0.5f * v, float2(0.0f), float2(1.0f));
     float2 uv1 = clamp(uv + 0.5f * v, float2(0.0f), float2(1.0f));
     half4 c0 = prevTex.sample(samp, uv0);
     half4 c1 = currTex.sample(samp, uv1);
-    half4 cCurr = currTex.sample(samp, uv);
 
     // Guard against disocclusion double-images and static/zero-flow ghosting
-    half flowMag = length(flow.xy);
     half diff = dot(abs(c0.rgb - c1.rgb), half3(0.3333h));
-    half wWarp = (flowMag >= half(0.35h)) ? conf * (half(1.0h) - smoothstep(half(0.12h), half(0.30h), diff)) : half(0.0h);
+    half wWarp = conf * (half(1.0h) - smoothstep(half(0.12h), half(0.30h), diff));
     half4 blended = half(0.5h) * (c0 + c1);
     half4 out = mix(cCurr, blended, wWarp);
 
