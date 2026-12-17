@@ -91,21 +91,19 @@ kernel void fg_downsample_luma(
     dst.write(half4(l, 0.0h, 0.0h, 1.0h), gid);
 }
 
-inline half patch_sad(
-    texture2d<half, access::read> prevTex,
-    texture2d<half, access::read> currTex,
-    int2 p, int2 d, int w, int h)
+inline half patch_sad_tg(
+    const threadgroup half* prevTile, int prevStride,
+    const threadgroup half* currTile, int currStride,
+    int2 lp, int2 lc, int2 d)
 {
     half sad = 0.0h;
     for (int oy = -1; oy <= 1; oy++) {
-        int py = clamp(p.y + oy, 0, h - 1);
-        int cy = clamp(p.y + oy + d.y, 0, h - 1);
+        int py = lp.y + oy;
+        int cy = lc.y + oy + d.y;
         for (int ox = -1; ox <= 1; ox++) {
-            int px = clamp(p.x + ox, 0, w - 1);
-            int cx = clamp(p.x + ox + d.x, 0, w - 1);
-            half lp = prevTex.read(uint2(px, py)).r;
-            half lc = currTex.read(uint2(cx, cy)).r;
-            sad += abs(lp - lc);
+            half vp = prevTile[py * prevStride + (lp.x + ox)];
+            half vc = currTile[cy * currStride + (lc.x + ox + d.x)];
+            sad += abs(vp - vc);
         }
     }
     return sad;
@@ -116,20 +114,43 @@ kernel void fg_flow_coarse(
     texture2d<half, access::read>  currLuma [[texture(1)]],
     texture2d<half, access::write> outFlow  [[texture(2)]],
     constant FGParams& p [[buffer(0)]],
-    uint2 gid [[thread_position_in_grid]])
+    uint2 gid [[thread_position_in_grid]],
+    uint2 tid [[thread_position_in_threadgroup]],
+    uint2 tgid [[threadgroup_position_in_grid]])
 {
-    if (gid.x >= p.dstW || gid.y >= p.dstH) return;
+    threadgroup half prevTile[18 * 18];
+    threadgroup half currTile[24 * 24];
+
     int w = int(p.dstW), h = int(p.dstH);
-    int2 pos = int2(gid);
+    int2 base = int2(tgid * 16u);
+    uint flat = tid.y * 16u + tid.x;
+
+    for (uint idx = flat; idx < 18u * 18u; idx += 256u) {
+        int ty = int(idx / 18u) - 1;
+        int tx = int(idx % 18u) - 1;
+        int2 c = clamp(base + int2(tx, ty), int2(0), int2(w - 1, h - 1));
+        prevTile[idx] = prevLuma.read(uint2(c)).r;
+    }
+    for (uint idx = flat; idx < 24u * 24u; idx += 256u) {
+        int ty = int(idx / 24u) - 4;
+        int tx = int(idx % 24u) - 4;
+        int2 c = clamp(base + int2(tx, ty), int2(0), int2(w - 1, h - 1));
+        currTile[idx] = currLuma.read(uint2(c)).r;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (gid.x >= p.dstW || gid.y >= p.dstH) return;
+    int2 lp = int2(tid) + int2(1, 1);
+    int2 lc = int2(tid) + int2(4, 4);
 
     int2 bestD = int2(0, 0);
-    half bestSad = patch_sad(prevLuma, currLuma, pos, bestD, w, h) * half(0.92h);
+    half bestSad = patch_sad_tg(prevTile, 18, currTile, 24, lp, lc, bestD) * half(0.92h);
 
-    // 2-step hierarchical search over [-3, +3]: 8 stride-2 probes + 8 stride-1 local probes (17 vs 49)
+    // 2-step hierarchical search over [-3, +3]: 8 stride-2 probes + 8 stride-1 local probes
     for (int dy = -2; dy <= 2; dy += 2) {
         for (int dx = -2; dx <= 2; dx += 2) {
             if (dx == 0 && dy == 0) continue;
-            half sad = patch_sad(prevLuma, currLuma, pos, int2(dx, dy), w, h);
+            half sad = patch_sad_tg(prevTile, 18, currTile, 24, lp, lc, int2(dx, dy));
             sad += half(0.008h) * half(abs(dx) + abs(dy));
             if (sad < bestSad) {
                 bestSad = sad;
@@ -142,7 +163,7 @@ kernel void fg_flow_coarse(
         for (int dx = -1; dx <= 1; dx++) {
             if (dx == 0 && dy == 0) continue;
             int2 d = center + int2(dx, dy);
-            half sad = patch_sad(prevLuma, currLuma, pos, d, w, h);
+            half sad = patch_sad_tg(prevTile, 18, currTile, 24, lp, lc, d);
             sad += half(0.008h) * half(abs(d.x) + abs(d.y));
             if (sad < bestSad) {
                 bestSad = sad;
@@ -160,22 +181,45 @@ kernel void fg_flow_refine(
     texture2d<half, access::write>  outFlow    [[texture(3)]],
     sampler samp [[sampler(0)]],
     constant FGParams& p [[buffer(0)]],
-    uint2 gid [[thread_position_in_grid]])
+    uint2 gid [[thread_position_in_grid]],
+    uint2 tid [[thread_position_in_threadgroup]],
+    uint2 tgid [[threadgroup_position_in_grid]])
 {
-    if (gid.x >= p.dstW || gid.y >= p.dstH) return;
+    threadgroup half prevTile[18 * 18];
+    threadgroup half currTile[32 * 32];
+
     int w = int(p.dstW), h = int(p.dstH);
-    int2 pos = int2(gid);
+    int2 base = int2(tgid * 16u);
+    uint flat = tid.y * 16u + tid.x;
+
+    for (uint idx = flat; idx < 18u * 18u; idx += 256u) {
+        int ty = int(idx / 18u) - 1;
+        int tx = int(idx % 18u) - 1;
+        int2 c = clamp(base + int2(tx, ty), int2(0), int2(w - 1, h - 1));
+        prevTile[idx] = prevLuma.read(uint2(c)).r;
+    }
+    for (uint idx = flat; idx < 32u * 32u; idx += 256u) {
+        int ty = int(idx / 32u) - 8;
+        int tx = int(idx % 32u) - 8;
+        int2 c = clamp(base + int2(tx, ty), int2(0), int2(w - 1, h - 1));
+        currTile[idx] = currLuma.read(uint2(c)).r;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (gid.x >= p.dstW || gid.y >= p.dstH) return;
+    int2 lp = int2(tid) + int2(1, 1);
+    int2 lc = int2(tid) + int2(8, 8);
     float2 uv = (float2(gid) + 0.5f) / float2(p.dstW, p.dstH);
 
-    int2 guess = int2(round(float2(coarseFlow.sample(samp, uv).xy) * 2.0f));
+    int2 guess = clamp(int2(round(float2(coarseFlow.sample(samp, uv).xy) * 2.0f)), int2(-6), int2(6));
     int2 bestD = int2(0, 0);
-    half bestSad = patch_sad(prevLuma, currLuma, pos, bestD, w, h) * half(0.93h);
+    half bestSad = patch_sad_tg(prevTile, 18, currTile, 32, lp, lc, bestD) * half(0.93h);
 
     for (int dy = -1; dy <= 1; dy++) {
         for (int dx = -1; dx <= 1; dx++) {
             int2 d = guess + int2(dx, dy);
             if (d.x == 0 && d.y == 0) continue;
-            half sad = patch_sad(prevLuma, currLuma, pos, d, w, h);
+            half sad = patch_sad_tg(prevTile, 18, currTile, 32, lp, lc, d);
             sad += half(0.004h) * half(abs(d.x) + abs(d.y));
             if (sad < bestSad) {
                 bestSad = sad;

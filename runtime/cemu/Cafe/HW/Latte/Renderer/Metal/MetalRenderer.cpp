@@ -561,9 +561,12 @@ bool MetalRenderer::FrameGenPrepare(LatteTextureView* texView, bool padView)
         return false;
 
     m_fgInterpolatedThisFrame = true;
-    // Target ~half-frame spacing while staying strictly under 16.67ms so 60Hz never slips to V2
-    // and 120Hz ProMotion (8.33ms ticks) places real frames evenly at ~12.5ms-16.67ms.
-    m_fgDelaySec = std::clamp(m_fgSmoothDt * 0.45, 0.007, 0.015);
+    // Keep delay short enough when GPU frame time is slow so CAMetalLayer (3 drawables)
+    // never starves nextDrawable and halves the native frame rate.
+    if (m_fgSmoothDt > 0.030)
+        m_fgDelaySec = 0.0;
+    else
+        m_fgDelaySec = std::clamp(m_fgSmoothDt * 0.35, 0.005, 0.010);
     return true;
 }
 

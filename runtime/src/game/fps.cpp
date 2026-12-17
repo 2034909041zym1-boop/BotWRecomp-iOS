@@ -48,9 +48,14 @@ BOTW_HOOK(0x031faccc) {  // stwu r1, -32(r1) on entry
     if (g_boot_world_ready.load(std::memory_order_acquire) && !g_cap30) {
         g_skip_vsync_wait = true;
         if (g_target_fps < 60) {
+            static int s_last_fps = 0;
             static auto s_next = std::chrono::steady_clock::now();
-            const auto period = std::chrono::nanoseconds(1000000000LL / std::max(g_target_fps, 1));
             auto now = std::chrono::steady_clock::now();
+            if (s_last_fps != g_target_fps) {
+                s_last_fps = g_target_fps;
+                s_next = now;
+            }
+            const auto period = std::chrono::nanoseconds(1000000000LL / std::max(g_target_fps, 1));
             if (now < s_next) std::this_thread::sleep_until(s_next);
             s_next = std::max(s_next + period, std::chrono::steady_clock::now());
         }
