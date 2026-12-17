@@ -25,7 +25,10 @@ int g_dt_n = 0;
 bool g_cap30 = false;      // a cutscene that must run at 30 fps is playing
 uint32_t g_cap_event = 0;  // its event id
 // Guard cold-boot / initial world load at 30 fps so BotW's one-time boot lighting/water state initializes cleanly.
-bool fps60() { return g_target_fps > 30 && g_boot_world_ready.load(std::memory_order_acquire); }
+// Every target (30/40/45/60) uses the unlocked pacing path once the world is ready. The stock 30 fps path
+// waits for whole vblanks, so a frame slower than 33.3 ms snaps down to 20 / 15 fps (60/3, 60/4) instead of
+// degrading smoothly like the 60 fps path does. Sleep-based pacing in the vblank hook caps the rate instead.
+bool fps60() { return g_boot_world_ready.load(std::memory_order_acquire); }
 
 void data_patches() {
     mem::wf32(0x100775ac, -999.0f);  // Thunderblight Ganon gets thrown off the arena at high fps
