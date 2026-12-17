@@ -2815,7 +2815,7 @@ void MetalRenderer::ProfTryResolve()
     NS_STACK_SCOPED NS::Data* data = m_profSampleBuf->resolveCounterRange(NS::Range::Make(0, m_profSampleCount));
     if (!data || data->length() < m_profSampleCount * sizeof(MTL::CounterResultTimestamp)) return;
 
-    const auto* ts = static_cast<const MTL::CounterResultTimestamp*>(data->bytes());
+    const auto* ts = static_cast<const MTL::CounterResultTimestamp*>(data->mutableBytes());
 
     struct Agg {
         uint32_t passes = 0;
@@ -2837,10 +2837,10 @@ void MetalRenderer::ProfTryResolve()
         totalMs += ms;
         totalDraws += p.draws;
         uint64_t key = ((uint64_t)p.w << 48) ^ ((uint64_t)p.h << 32) ^ ((uint64_t)p.fmt << 16) ^
-                       ((uint64_t)p.cmask << 8) ^ p.hasD ^ (p.psHash * 0x9e3779b97f4a7c15ULL);
+                       ((uint64_t)p.cMask << 8) ^ p.hasDepth ^ (p.psHash * 0x9e3779b97f4a7c15ULL);
         auto& a = byGroup[key];
         if (a.passes == 0) {
-            a.w = p.w; a.h = p.h; a.fmt = p.fmt; a.cmask = p.cmask; a.hasD = p.hasD;
+            a.w = p.w; a.h = p.h; a.fmt = p.fmt; a.cmask = p.cMask; a.hasD = p.hasDepth;
             a.vs = p.vsHash; a.ps = p.psHash; a.tag = p.tag;
         }
         a.passes++;
