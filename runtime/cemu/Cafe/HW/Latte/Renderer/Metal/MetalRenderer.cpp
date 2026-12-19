@@ -533,7 +533,8 @@ bool MetalRenderer::FrameGenPrepare(LatteTextureView* texView, bool padView)
     {
         if (m_frameGen) m_frameGen->ResetHistory();
         m_fgLastNs = 0;
-        m_fgSmoothDt = 0.033;
+        m_fgSmoothDt = 0.017;
+        m_fgActive = false;
         m_fgBudget = 0.0;
         return false;
     }
@@ -548,8 +549,23 @@ bool MetalRenderer::FrameGenPrepare(LatteTextureView* texView, bool padView)
     {
         m_fgSmoothDt = 0.7 * m_fgSmoothDt + 0.3 * dt;
         const double nativeFps = 1.0 / std::max(m_fgSmoothDt, 0.004);
-        // Plan A: uniform 2x interpolation on 120Hz ProMotion (e.g. 40+40=80, 30+30=60)
-        allowGen = (nativeFps < 55.0);
+        // Hysteresis prevents toggling FrameGen on/off around 55fps in lightweight scenes (e.g. shrines).
+        if (m_fgActive)
+        {
+            if (nativeFps > 56.0)
+                m_fgActive = false;
+        }
+        else
+        {
+            if (nativeFps < 50.0)
+                m_fgActive = true;
+        }
+        allowGen = m_fgActive;
+    }
+    else
+    {
+        m_fgActive = false;
+        m_fgSmoothDt = 0.017;
     }
 
     if (!m_frameGen)
@@ -561,12 +577,13 @@ bool MetalRenderer::FrameGenPrepare(LatteTextureView* texView, bool padView)
         return false;
 
     m_fgInterpolatedThisFrame = true;
-    // Keep delay short enough when GPU frame time is slow so CAMetalLayer (3 drawables)
-    // never starves nextDrawable and halves the native frame rate.
-    if (m_fgSmoothDt > 0.030)
+    // Stay strictly below one 120Hz ProMotion vsync (8.33ms) so presentDrawableAfterMinimumDuration
+    // never holds the interpolated drawable for 2 ticks (16.67ms) and traps native FPS at 36fps;
+    // drop to 0ms when GPU frame time is slow so 3-drawable CAMetalLayer never starves.
+    if (m_fgSmoothDt > 0.031)
         m_fgDelaySec = 0.0;
     else
-        m_fgDelaySec = std::clamp(m_fgSmoothDt * 0.35, 0.005, 0.010);
+        m_fgDelaySec = std::clamp(m_fgSmoothDt * 0.25, 0.004, 0.0065);
     return true;
 }
 

@@ -121,7 +121,7 @@ void load(const std::string& path) {
                 const char* v = eq + 1;
                 if (!strcmp(line, "fps")) {
                     int f = atoi(v);
-                    g_s.fps = (f >= 60) ? 60 : (f >= 40 ? 40 : 30);
+                    g_s.fps = (f >= 60) ? 60 : (f >= 45 ? 45 : (f >= 40 ? 40 : 30));
                 }
                 else if (!strcmp(line, "scale")) g_s.scale = (float)atof(v);
                 else if (!strcmp(line, "display")) g_s.display = atoi(v);

@@ -261,8 +261,12 @@ void wait_for_flip() {
         std::unique_lock<std::mutex> l(g_sync_lock);
         if (!botw_is_background() && !botw_menu_paused()) {
             if (flip_requests() == flips_executed()) return;
-            g_flip_cv.wait_for(l, std::chrono::milliseconds(100),
-                               [&] { return flip_requests() == flips_executed() || botw_is_background() || botw_menu_paused(); });
+            const uint32_t fe = flips_executed();
+            const uint64_t f = g_frames.load(std::memory_order_relaxed);
+            g_flip_cv.wait_for(l, std::chrono::milliseconds(100), [&] {
+                return flips_executed() != fe || g_frames.load(std::memory_order_relaxed) != f ||
+                       flip_requests() == flips_executed() || botw_is_background() || botw_menu_paused();
+            });
         }
     }
     if (botw_is_background()) botw_wait_while_background();
