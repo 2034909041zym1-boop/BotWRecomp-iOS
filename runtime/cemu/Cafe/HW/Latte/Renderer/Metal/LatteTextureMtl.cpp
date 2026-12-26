@@ -78,7 +78,13 @@ LatteTextureMtl::LatteTextureMtl(class MetalRenderer* mtlRenderer, Latte::E_DIM 
 	m_isAlternateFormat = GetMtlPixelFormatInfo(format, isDepth).isAlternateFormat;
 	desc->setPixelFormat(pixelFormat);
 
-	MTL::TextureUsage usage = MTL::TextureUsageShaderRead | MTL::TextureUsagePixelFormatView;
+	// Omit MTLTextureUsagePixelFormatView by default on Apple Silicon so hardware lossless
+	// texture/framebuffer compression stays enabled (swizzle, mip/slice subsets, and linear<->sRGB
+	// views do not require PixelFormatView). Combined depth-stencil formats keep it for stencil views,
+	// and rare cross-format views lazily promote via EnablePixelFormatView().
+	MTL::TextureUsage usage = MTL::TextureUsageShaderRead;
+	if (isDepth && GetMtlPixelFormatInfo(format, true).hasStencil)
+		usage |= MTL::TextureUsagePixelFormatView;
 	if (FormatIsRenderable(format))
 		usage |= MTL::TextureUsageRenderTarget;
 	desc->setUsage(usage);
@@ -88,7 +94,49 @@ LatteTextureMtl::LatteTextureMtl(class MetalRenderer* mtlRenderer, Latte::E_DIM 
 
 LatteTextureMtl::~LatteTextureMtl()
 {
+	if (m_pendingClear.active)
+		m_mtlr->OnTextureDestroyed(this);
 	m_texture->release();
+}
+
+void LatteTextureMtl::EnablePixelFormatView()
+{
+	if (!m_texture || (m_texture->usage() & MTL::TextureUsagePixelFormatView))
+		return;
+
+	m_mtlr->FlushPendingClear(this);
+
+	NS_STACK_SCOPED MTL::TextureDescriptor* desc = MTL::TextureDescriptor::alloc()->init();
+	desc->setStorageMode(m_texture->storageMode());
+	desc->setTextureType(m_texture->textureType());
+	desc->setPixelFormat(m_texture->pixelFormat());
+	desc->setWidth(m_texture->width());
+	desc->setHeight(m_texture->height());
+	desc->setDepth(m_texture->depth());
+	desc->setMipmapLevelCount(m_texture->mipmapLevelCount());
+	desc->setArrayLength(m_texture->arrayLength());
+	desc->setUsage(m_texture->usage() | MTL::TextureUsagePixelFormatView);
+
+	MTL::Texture* newTex = m_mtlr->GetDevice()->newTexture(desc);
+	if (!newTex)
+		return;
+
+	auto* blit = m_mtlr->GetBlitCommandEncoder();
+	const NS::UInteger mips = m_texture->mipmapLevelCount();
+	const NS::UInteger slices = m_texture->arrayLength() * (m_texture->textureType() == MTL::TextureTypeCube || m_texture->textureType() == MTL::TextureTypeCubeArray ? 6u : 1u);
+	for (NS::UInteger s = 0; s < slices; ++s)
+	{
+		for (NS::UInteger m = 0; m < mips; ++m)
+		{
+			NS::UInteger mw = std::max<NS::UInteger>(1, m_texture->width() >> m);
+			NS::UInteger mh = std::max<NS::UInteger>(1, m_texture->height() >> m);
+			NS::UInteger md = std::max<NS::UInteger>(1, m_texture->depth() >> m);
+			blit->copyFromTexture(m_texture, s, m, MTL::Origin(0, 0, 0), MTL::Size(mw, mh, md), newTex, s, m, MTL::Origin(0, 0, 0));
+		}
+	}
+
+	m_texture->release();
+	m_texture = newTex;
 }
 
 LatteTextureView* LatteTextureMtl::CreateView(Latte::E_DIM dim, Latte::E_GX2SURFFMT format, sint32 firstMip, sint32 mipCount, sint32 firstSlice, sint32 sliceCount)

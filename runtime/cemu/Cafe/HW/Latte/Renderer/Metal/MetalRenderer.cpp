@@ -295,9 +295,13 @@ MetalRenderer::MetalRenderer() : Renderer(RendererAPI::Metal)
     // Void vertex pipelines
 #if TARGET_OS_SIMULATOR  // iOS port: the simulator rejects attachment-less pipelines (unused, see CopyBufferToBuffer)
     m_copyBufferToBufferPipeline = nullptr;
+    m_copyBufferToBuffer16Pipeline = nullptr;
 #else
     if (m_isAppleGPU)
+    {
         m_copyBufferToBufferPipeline = new MetalVoidVertexPipeline(this, utilityLibrary, "vertexCopyBufferToBuffer");
+        m_copyBufferToBuffer16Pipeline = new MetalVoidVertexPipeline(this, utilityLibrary, "vertexCopyBufferToBuffer16");
+    }
 #endif
 
     // HACK: for some reason, this variable ends up being initialized to some garbage data, even though its declared as bool m_captureFrame = false;
@@ -308,7 +312,10 @@ MetalRenderer::MetalRenderer() : Renderer(RendererAPI::Metal)
 MetalRenderer::~MetalRenderer()
 {
     if (m_isAppleGPU)
+    {
         delete m_copyBufferToBufferPipeline;
+        delete m_copyBufferToBuffer16Pipeline;
+    }
     //delete m_copyTextureToTexturePipeline;
     //delete m_restrideBufferPipeline;
 
@@ -478,6 +485,7 @@ void MetalRenderer::HandleScreenshotRequest(LatteTextureView* texView, bool padV
 		m_screenshot_state = ScreenshotState::None;
 
 	auto texMtl = static_cast<LatteTextureMtl*>(texView->baseTexture);
+	FlushPendingClear(texMtl);
 
 	int width, height;
 	texMtl->GetEffectiveSize(width, height, 0);
@@ -571,6 +579,7 @@ bool MetalRenderer::FrameGenPrepare(LatteTextureView* texView, bool padView)
     if (!m_frameGen)
         m_frameGen = new MetalFrameGen(m_device);
 
+    FlushPendingClear(static_cast<LatteTextureMtl*>(texView->baseTexture));
     EndEncoding();
     MTL::Texture* srcTex = static_cast<LatteTextureViewMtl*>(texView)->GetRGBAView();
     if (!m_frameGen->Process(GetCommandBuffer(), srcTex, allowGen))
@@ -615,6 +624,7 @@ void MetalRenderer::DrawBackbufferQuad(LatteTextureView* texView, RendererOutput
 								sint32 imageX, sint32 imageY, sint32 imageWidth, sint32 imageHeight,
 								bool padView, bool clearBackground)
 {
+    FlushPendingClear(static_cast<LatteTextureMtl*>(texView->baseTexture));
     MTL::Texture* presentTexture = static_cast<LatteTextureViewMtl*>(texView)->GetRGBAView();
     DrawBackbufferTexture(presentTexture, shader, useLinearTexFilter, imageX, imageY, imageWidth, imageHeight, padView, clearBackground);
 }
@@ -812,6 +822,7 @@ bool MetalRenderer::BeginFrame(bool mainWindow)
 
 void MetalRenderer::Flush(bool waitIdle)
 {
+    FlushAllPendingClears();
     if (m_recordedDrawcalls > 0 || waitIdle)
         CommitCommandBuffer();
 
@@ -1078,6 +1089,9 @@ void MetalRenderer::texture_loadSlice(LatteTexture* hostTexture, sint32 width, s
     //}
     //else
     //{
+    // Flush any pending clear on this texture before uploading new slice data
+    FlushPendingClear(textureMtl);
+
     auto blitCommandEncoder = GetBlitCommandEncoder();
 
     // Allocate a temporary buffer
@@ -1105,22 +1119,31 @@ void MetalRenderer::texture_clearColorSlice(LatteTexture* hostTexture, sint32 sl
         return;
     }
 
-    auto mtlTexture = static_cast<LatteTextureMtl*>(hostTexture)->GetTexture();
+    auto* texMtl = static_cast<LatteTextureMtl*>(hostTexture);
+    if (m_encoderType == MetalEncoderType::Render && IsTextureInActiveRenderPass(texMtl))
+        EndEncoding();
 
-    ClearColorTextureInternal(mtlTexture, sliceIndex, mipIndex, r, g, b, a);
-}
-
-void MetalRenderer::texture_clearDepthSlice(LatteTexture* hostTexture, uint32 sliceIndex, sint32 mipIndex, bool clearDepth, bool clearStencil, float depthValue, uint32 stencilValue)
-{
-    clearStencil = (clearStencil && GetMtlPixelFormatInfo(hostTexture->format, true).hasStencil);
-    if (!clearDepth && !clearStencil)
+    if (texMtl->m_pendingClear.active &&
+        (texMtl->m_pendingClear.isDepth || texMtl->m_pendingClear.slice != sliceIndex || texMtl->m_pendingClear.mip != mipIndex))
     {
-        cemuLog_logOnce(LogType::Force, "skipping depth/stencil clear");
-        return;
+        FlushPendingClear(texMtl);
     }
 
-    auto mtlTexture = static_cast<LatteTextureMtl*>(hostTexture)->GetTexture();
+    const bool wasActive = texMtl->m_pendingClear.active;
+    texMtl->m_pendingClear.active = true;
+    texMtl->m_pendingClear.isDepth = false;
+    texMtl->m_pendingClear.slice = sliceIndex;
+    texMtl->m_pendingClear.mip = mipIndex;
+    texMtl->m_pendingClear.r = r;
+    texMtl->m_pendingClear.g = g;
+    texMtl->m_pendingClear.b = b;
+    texMtl->m_pendingClear.a = a;
+    if (!wasActive)
+        m_pendingClearTextures.push_back(texMtl);
+}
 
+void MetalRenderer::ExecuteDepthClearInternal(MTL::Texture* mtlTexture, uint32 sliceIndex, sint32 mipIndex, bool clearDepth, bool clearStencil, float depthValue, uint32 stencilValue)
+{
     ScopedAutoreleasePool pool;
 
     NS_STACK_SCOPED MTL::RenderPassDescriptor* renderPassDescriptor = MTL::RenderPassDescriptor::alloc()->init();
@@ -1152,6 +1175,125 @@ void MetalRenderer::texture_clearDepthSlice(LatteTexture* hostTexture, uint32 sl
     m_performanceMonitor.m_clears++;
 }
 
+void MetalRenderer::texture_clearDepthSlice(LatteTexture* hostTexture, uint32 sliceIndex, sint32 mipIndex, bool clearDepth, bool clearStencil, float depthValue, uint32 stencilValue)
+{
+    clearStencil = (clearStencil && GetMtlPixelFormatInfo(hostTexture->format, true).hasStencil);
+    if (!clearDepth && !clearStencil)
+    {
+        cemuLog_logOnce(LogType::Force, "skipping depth/stencil clear");
+        return;
+    }
+
+    auto* texMtl = static_cast<LatteTextureMtl*>(hostTexture);
+    if (m_encoderType == MetalEncoderType::Render && IsTextureInActiveRenderPass(texMtl))
+        EndEncoding();
+
+    if (texMtl->m_pendingClear.active &&
+        (!texMtl->m_pendingClear.isDepth || texMtl->m_pendingClear.slice != (sint32)sliceIndex || texMtl->m_pendingClear.mip != mipIndex))
+    {
+        FlushPendingClear(texMtl);
+    }
+
+    const bool wasActive = texMtl->m_pendingClear.active;
+    if (!wasActive)
+    {
+        texMtl->m_pendingClear = {};
+        texMtl->m_pendingClear.active = true;
+        texMtl->m_pendingClear.isDepth = true;
+        texMtl->m_pendingClear.slice = (sint32)sliceIndex;
+        texMtl->m_pendingClear.mip = mipIndex;
+        m_pendingClearTextures.push_back(texMtl);
+    }
+    if (clearDepth)
+    {
+        texMtl->m_pendingClear.clearDepth = true;
+        texMtl->m_pendingClear.depth = depthValue;
+    }
+    if (clearStencil)
+    {
+        texMtl->m_pendingClear.clearStencil = true;
+        texMtl->m_pendingClear.stencil = stencilValue;
+    }
+}
+
+void MetalRenderer::OnTextureDestroyed(LatteTextureMtl* tex)
+{
+    tex->m_pendingClear.active = false;
+    auto it = std::find(m_pendingClearTextures.begin(), m_pendingClearTextures.end(), tex);
+    if (it != m_pendingClearTextures.end())
+        m_pendingClearTextures.erase(it);
+}
+
+bool MetalRenderer::IsTextureInActiveRenderPass(const LatteTextureMtl* tex) const
+{
+    const auto* fbo = m_state.m_lastUsedFBO.m_fbo;
+    if (!fbo || !tex)
+        return false;
+    for (uint8 i = 0; i < 8; ++i)
+    {
+        if (fbo->colorBuffer[i].texture && fbo->colorBuffer[i].texture->baseTexture == tex)
+            return true;
+    }
+    if (fbo->depthBuffer.texture && fbo->depthBuffer.texture->baseTexture == tex)
+        return true;
+    return false;
+}
+
+void MetalRenderer::FlushPendingClear(LatteTextureMtl* tex)
+{
+    if (!tex || !tex->m_pendingClear.active)
+        return;
+
+    const auto pc = tex->m_pendingClear;
+    tex->m_pendingClear.active = false;
+    auto it = std::find(m_pendingClearTextures.begin(), m_pendingClearTextures.end(), tex);
+    if (it != m_pendingClearTextures.end())
+        m_pendingClearTextures.erase(it);
+
+    if (pc.isDepth)
+        ExecuteDepthClearInternal(tex->GetTexture(), (uint32)pc.slice, pc.mip, pc.clearDepth, pc.clearStencil, pc.depth, pc.stencil);
+    else
+        ClearColorTextureInternal(tex->GetTexture(), pc.slice, pc.mip, pc.r, pc.g, pc.b, pc.a);
+}
+
+void MetalRenderer::FlushAllPendingClears()
+{
+    while (!m_pendingClearTextures.empty())
+    {
+        LatteTextureMtl* tex = m_pendingClearTextures.back();
+        FlushPendingClear(tex);
+    }
+}
+
+void MetalRenderer::FlushPendingClearsForBoundTextures(LatteDecompilerShader* vs, LatteDecompilerShader* gs, LatteDecompilerShader* ps)
+{
+    auto checkStage = [&](LatteDecompilerShader* shader) {
+        if (!shader || m_pendingClearTextures.empty())
+            return;
+        sint32 baseUnit = 0;
+        switch (shader->shaderType)
+        {
+        case LatteConst::ShaderType::Vertex:   baseUnit = LATTE_CEMU_VS_TEX_UNIT_BASE; break;
+        case LatteConst::ShaderType::Pixel:    baseUnit = LATTE_CEMU_PS_TEX_UNIT_BASE; break;
+        case LatteConst::ShaderType::Geometry: baseUnit = LATTE_CEMU_GS_TEX_UNIT_BASE; break;
+        default: return;
+        }
+        const sint32 textureCount = shader->resourceMapping.getTextureCount();
+        for (sint32 i = 0; i < textureCount; ++i)
+        {
+            const auto relUnit = shader->resourceMapping.getRelativeTextureUnitFromRelativeBindingPoint(i);
+            if (shader->textureRenderTargetIndex[relUnit] != 255)
+                continue; // framebuffer fetch reads the active FBO attachment (cleared by LoadActionClear)
+            auto* view = m_state.m_textures[baseUnit + relUnit];
+            if (view && view->GetBaseTexture()->m_pendingClear.active)
+                FlushPendingClear(view->GetBaseTexture());
+        }
+    };
+    checkStage(vs);
+    checkStage(gs);
+    checkStage(ps);
+}
+
 LatteTexture* MetalRenderer::texture_createTextureEx(Latte::E_DIM dim, MPTR physAddress, MPTR physMipAddress, Latte::E_GX2SURFFMT format, uint32 width, uint32 height, uint32 depth, uint32 pitch, uint32 mipLevels, uint32 swizzle, Latte::E_HWTILEMODE tileMode, bool isDepth)
 {
     return new LatteTextureMtl(this, dim, physAddress, physMipAddress, format, width, height, depth, pitch, mipLevels, swizzle, tileMode, isDepth);
@@ -1175,6 +1317,9 @@ void MetalRenderer::texture_copyImageSubData(LatteTexture* src, sint32 srcMip, s
         uint32 multY = (srcBlockTexelSize.y > dstBlockTexelSize.y ? srcBlockTexelSize.y / dstBlockTexelSize.y : dstBlockTexelSize.y / srcBlockTexelSize.y);
         effectiveCopyHeight *= multY;
     }
+
+    FlushPendingClear(static_cast<LatteTextureMtl*>(src));
+    FlushPendingClear(static_cast<LatteTextureMtl*>(dst));
 
     auto mtlSrc = static_cast<LatteTextureMtl*>(src)->GetTexture();
     auto mtlDst = static_cast<LatteTextureMtl*>(dst)->GetTexture();
@@ -1265,6 +1410,7 @@ void MetalRenderer::texture_copyImageSubData(LatteTexture* src, sint32 srcMip, s
 LatteTextureReadbackInfo* MetalRenderer::texture_createReadback(LatteTextureView* textureView)
 {
     auto* baseTexture = static_cast<LatteTextureMtl*>(textureView->baseTexture);
+    FlushPendingClear(baseTexture);
     if (baseTexture->m_isAlternateFormat)
     {
         cemuLog_logDebug(LogType::Force, "Metal does not support readback of texture format 0x{:x}", (uint32)baseTexture->format);
@@ -1507,6 +1653,8 @@ void MetalRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32 
 	}
 
 	// Render pass
+	if (!m_pendingClearTextures.empty())
+		FlushPendingClearsForBoundTextures(vertexShader, geometryShader, pixelShader);
 	auto renderCommandEncoder = GetRenderCommandEncoder();
 
     // Render pipeline state
@@ -1869,6 +2017,7 @@ void MetalRenderer::draw_handleSpecialState5()
 	}
 
 	// Sadly, we need to end encoding to ensure that the depth data is up-to-date
+	FlushPendingClear(depthTextureMtl->GetBaseTexture());
 	EndEncoding();
 
 	// Copy depth to color
@@ -1967,6 +2116,27 @@ void MetalRenderer::SetBuffer(MTL::RenderCommandEncoder* renderCommandEncoder, M
         break;
     case METAL_SHADER_TYPE_FRAGMENT:
         renderCommandEncoder->setFragmentBuffer(buffer, offset, index);
+        break;
+    }
+}
+
+void MetalRenderer::SetBytes(MTL::RenderCommandEncoder* renderCommandEncoder, MetalShaderType shaderType, const void* bytes, size_t length, uint32 index)
+{
+    m_state.m_encoderState.m_buffers[shaderType][index] = {nullptr, 0};
+
+    switch (shaderType)
+    {
+    case METAL_SHADER_TYPE_VERTEX:
+        renderCommandEncoder->setVertexBytes(bytes, length, index);
+        break;
+    case METAL_SHADER_TYPE_OBJECT:
+        renderCommandEncoder->setObjectBytes(bytes, length, index);
+        break;
+    case METAL_SHADER_TYPE_MESH:
+        renderCommandEncoder->setMeshBytes(bytes, length, index);
+        break;
+    case METAL_SHADER_TYPE_FRAGMENT:
+        renderCommandEncoder->setFragmentBytes(bytes, length, index);
         break;
     }
 }
@@ -2081,10 +2251,32 @@ MTL::RenderCommandEncoder* MetalRenderer::GetRenderCommandEncoder(bool forceRecr
     bool fboChanged = m_state.m_fboChanged;
     m_state.m_fboChanged = false;
 
+    // Check if any attachment in the active FBO has a pending clear that must start a fresh pass
+    bool activeFBOHasPendingClear = false;
+    if (!m_pendingClearTextures.empty() && m_state.m_activeFBO.m_fbo)
+    {
+        const auto* fbo = m_state.m_activeFBO.m_fbo;
+        for (uint8 i = 0; i < 8; i++)
+        {
+            auto* tv = static_cast<LatteTextureViewMtl*>(fbo->colorBuffer[i].texture);
+            if (tv && tv->GetBaseTexture()->m_pendingClear.active)
+            {
+                activeFBOHasPendingClear = true;
+                break;
+            }
+        }
+        if (!activeFBOHasPendingClear && fbo->depthBuffer.texture)
+        {
+            auto* tv = static_cast<LatteTextureViewMtl*>(fbo->depthBuffer.texture);
+            if (tv->GetBaseTexture()->m_pendingClear.active)
+                activeFBOHasPendingClear = true;
+        }
+    }
+
     // Check if we need to begin a new render pass
     if (m_commandEncoder)
     {
-        if (!forceRecreate)
+        if (!forceRecreate && !activeFBOHasPendingClear)
         {
             if (m_encoderType == MetalEncoderType::Render)
             {
@@ -2123,10 +2315,76 @@ MTL::RenderCommandEncoder* MetalRenderer::GetRenderCommandEncoder(bool forceRecr
         EndEncoding();
     }
 
+    // Merge matching pending clears directly into the FBO's RenderPassDescriptor as LoadActionClear;
+    // reset all other attachments to LoadActionLoad (and flush any slice/mip-mismatched clear first).
+    auto* fbo = m_state.m_activeFBO.m_fbo;
+    auto* rpd = fbo->GetRenderPassDescriptor();
+    for (uint8 i = 0; i < 8; i++)
+    {
+        auto* tv = static_cast<LatteTextureViewMtl*>(fbo->colorBuffer[i].texture);
+        if (!tv)
+            continue;
+        auto* ca = rpd->colorAttachments()->object(i);
+        ca->setLoadAction(MTL::LoadActionLoad);
+        auto* baseTex = tv->GetBaseTexture();
+        if (baseTex->m_pendingClear.active)
+        {
+            const auto& pc = baseTex->m_pendingClear;
+            if (!pc.isDepth && tv->firstMip == pc.mip && tv->firstSlice == pc.slice && tv->numSlice == 1)
+            {
+                ca->setLoadAction(MTL::LoadActionClear);
+                ca->setClearColor(MTL::ClearColor(pc.r, pc.g, pc.b, pc.a));
+                OnTextureDestroyed(baseTex);
+                m_performanceMonitor.m_clears++;
+            }
+            else
+            {
+                FlushPendingClear(baseTex);
+            }
+        }
+    }
+    if (fbo->depthBuffer.texture)
+    {
+        auto* tv = static_cast<LatteTextureViewMtl*>(fbo->depthBuffer.texture);
+        auto* da = rpd->depthAttachment();
+        da->setLoadAction(MTL::LoadActionLoad);
+        const bool hasBoundStencil = fbo->depthBuffer.hasStencil && GetMtlPixelFormatInfo(fbo->depthBuffer.texture->format, true).hasStencil;
+        MTL::RenderPassStencilAttachmentDescriptor* sa = hasBoundStencil ? rpd->stencilAttachment() : nullptr;
+        if (sa)
+            sa->setLoadAction(MTL::LoadActionLoad);
+
+        auto* baseTex = tv->GetBaseTexture();
+        if (baseTex->m_pendingClear.active)
+        {
+            const auto& pc = baseTex->m_pendingClear;
+            const bool canMergeDepth = pc.isDepth && tv->firstMip == pc.mip && tv->firstSlice == pc.slice && tv->numSlice == 1 &&
+                                       (!pc.clearStencil || hasBoundStencil);
+            if (canMergeDepth)
+            {
+                if (pc.clearDepth)
+                {
+                    da->setLoadAction(MTL::LoadActionClear);
+                    da->setClearDepth(pc.depth);
+                }
+                if (pc.clearStencil && sa)
+                {
+                    sa->setLoadAction(MTL::LoadActionClear);
+                    sa->setClearStencil(pc.stencil);
+                }
+                OnTextureDestroyed(baseTex);
+                m_performanceMonitor.m_clears++;
+            }
+            else
+            {
+                FlushPendingClear(baseTex);
+            }
+        }
+    }
+
     auto commandBuffer = GetCommandBuffer();
 
     auto pool = NS::AutoreleasePool::alloc()->init();
-    auto renderCommandEncoder = commandBuffer->renderCommandEncoder(m_state.m_activeFBO.m_fbo->GetRenderPassDescriptor())->retain();
+    auto renderCommandEncoder = commandBuffer->renderCommandEncoder(rpd)->retain();
     pool->release();
 #ifdef CEMU_DEBUG_ASSERT
     renderCommandEncoder->setLabel(GetLabel("Render command encoder", renderCommandEncoder));
@@ -2563,12 +2821,19 @@ void MetalRenderer::BindStageResources(MTL::RenderCommandEncoder* renderCommandE
 		}
 
 		size_t size = shader->uniform.uniformRangeSize;
-		auto& bufferAllocator = m_memoryManager->GetStagingAllocator();
-		auto allocation = bufferAllocator.AllocateBufferMemory(size, 1);
-		memcpy(allocation.memPtr, supportBufferData, size);
-		bufferAllocator.FlushReservation(allocation);
+		if (size <= 4096)
+		{
+			SetBytes(renderCommandEncoder, mtlShaderType, supportBufferData, size, shader->resourceMapping.uniformVarsBufferBindingPoint);
+		}
+		else
+		{
+			auto& bufferAllocator = m_memoryManager->GetStagingAllocator();
+			auto allocation = bufferAllocator.AllocateBufferMemory(size, 1);
+			memcpy(allocation.memPtr, supportBufferData, size);
+			bufferAllocator.FlushReservation(allocation);
 
-		SetBuffer(renderCommandEncoder, mtlShaderType, allocation.mtlBuffer, allocation.bufferOffset, shader->resourceMapping.uniformVarsBufferBindingPoint);
+			SetBuffer(renderCommandEncoder, mtlShaderType, allocation.mtlBuffer, allocation.bufferOffset, shader->resourceMapping.uniformVarsBufferBindingPoint);
+		}
 	}
 
 	// Uniform buffers
@@ -2618,34 +2883,61 @@ void MetalRenderer::ClearColorTextureInternal(MTL::Texture* mtlTexture, sint32 s
 
 void MetalRenderer::CopyBufferToBuffer(MTL::Buffer* src, uint32 srcOffset, MTL::Buffer* dst, uint32 dstOffset, uint32 size, MTL::RenderStages after, MTL::RenderStages before)
 {
-    // TODO: uncomment and fix performance issues
-    // Do the copy in a vertex shader on Apple GPUs
-    /*
-    if (m_isAppleGPU && m_encoderType == MetalEncoderType::Render)
+    if (size == 0)
+        return;
+
+    constexpr uint32 MAX_INPASS_COPY_SIZE = 256u * 1024u;
+    if (m_isAppleGPU && m_encoderType == MetalEncoderType::Render &&
+        m_copyBufferToBufferPipeline && m_copyBufferToBufferPipeline->GetRenderPipelineState() &&
+        m_copyBufferToBuffer16Pipeline && m_copyBufferToBuffer16Pipeline->GetRenderPipelineState() &&
+        size <= MAX_INPASS_COPY_SIZE)
     {
         auto renderCommandEncoder = static_cast<MTL::RenderCommandEncoder*>(m_commandEncoder);
 
-        MTL::Resource* barrierBuffers[] = {src};
-        renderCommandEncoder->memoryBarrier(barrierBuffers, 1, after, after | MTL::RenderStageVertex);
+        MTL::Resource* preBarriers[2] = { src, dst };
+        uint32 preCount = (src == dst) ? 1u : 2u;
+        renderCommandEncoder->memoryBarrier(preBarriers, preCount, after | ALL_MTL_RENDER_STAGES, MTL::RenderStageVertex);
 
-		renderCommandEncoder->setRenderPipelineState(m_copyBufferToBufferPipeline->GetRenderPipelineState());
-		m_state.m_encoderState.m_renderPipelineState = m_copyBufferToBufferPipeline->GetRenderPipelineState();
+        auto emitCopy = [&](MetalVoidVertexPipeline* pipe, uint32 sOff, uint32 dOff, uint32 count) {
+            MTL::RenderPipelineState* pso = pipe->GetRenderPipelineState();
+            if (m_state.m_encoderState.m_renderPipelineState != pso)
+            {
+                renderCommandEncoder->setRenderPipelineState(pso);
+                m_state.m_encoderState.m_renderPipelineState = pso;
+            }
+            SetBuffer(renderCommandEncoder, METAL_SHADER_TYPE_VERTEX, src, sOff, GET_HELPER_BUFFER_BINDING(0));
+            SetBuffer(renderCommandEncoder, METAL_SHADER_TYPE_VERTEX, dst, dOff, GET_HELPER_BUFFER_BINDING(1));
+            renderCommandEncoder->drawPrimitives(MTL::PrimitiveTypePoint, NS::UInteger(0), NS::UInteger(count));
+        };
 
-		SetBuffer(renderCommandEncoder, METAL_SHADER_TYPE_VERTEX, src, srcOffset, GET_HELPER_BUFFER_BINDING(0));
-		SetBuffer(renderCommandEncoder, METAL_SHADER_TYPE_VERTEX, dst, dstOffset, GET_HELPER_BUFFER_BINDING(1));
+        const MetalBufferCopyPlan plan = BuildMetalBufferCopyPlan(srcOffset, dstOffset, size);
+        uint32 curSrc = srcOffset;
+        uint32 curDst = dstOffset;
+        if (plan.headBytes > 0)
+        {
+            emitCopy(m_copyBufferToBufferPipeline, curSrc, curDst, plan.headBytes);
+            curSrc += plan.headBytes;
+            curDst += plan.headBytes;
+        }
+        if (plan.aligned16Count > 0)
+        {
+            emitCopy(m_copyBufferToBuffer16Pipeline, curSrc, curDst, plan.aligned16Count);
+            const uint32 alignedBytes = plan.aligned16Count * 16u;
+            curSrc += alignedBytes;
+            curDst += alignedBytes;
+        }
+        if (plan.tailBytes > 0)
+        {
+            emitCopy(m_copyBufferToBufferPipeline, curSrc, curDst, plan.tailBytes);
+        }
 
-		renderCommandEncoder->drawPrimitives(MTL::PrimitiveTypePoint, NS::UInteger(0), NS::UInteger(size));
-
-		barrierBuffers[0] = dst;
-        renderCommandEncoder->memoryBarrier(barrierBuffers, 1, before | MTL::RenderStageVertex, before);
+        MTL::Resource* postBarriers[1] = { dst };
+        renderCommandEncoder->memoryBarrier(postBarriers, 1, MTL::RenderStageVertex, before);
+        return;
     }
-    else
-    {
-    */
-        auto blitCommandEncoder = GetBlitCommandEncoder();
 
-        blitCommandEncoder->copyFromBuffer(src, srcOffset, dst, dstOffset, size);
-    //}
+    auto blitCommandEncoder = GetBlitCommandEncoder();
+    blitCommandEncoder->copyFromBuffer(src, srcOffset, dst, dstOffset, size);
 }
 
 void MetalRenderer::SwapBuffer(bool mainWindow)

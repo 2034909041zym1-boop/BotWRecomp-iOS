@@ -36,8 +36,8 @@ find_package(SDL3 REQUIRED CONFIG PATHS ${DEPS}/lib/cmake/SDL3 NO_DEFAULT_PATH)
 find_package(fmt REQUIRED CONFIG PATHS ${DEPS}/lib/cmake/fmt NO_DEFAULT_PATH)
 find_package(zstd REQUIRED CONFIG PATHS ${DEPS}/lib/cmake/zstd NO_DEFAULT_PATH)
 
-# A14 == M1 ISA (armv8.5-a), so the guest code is compiled for the same features as on macOS.
-set(BOTW_CPU -mcpu=apple-a14)
+# Target Apple16 (A16+ / ARMv8.6-a) for modern iPhone performance cores.
+set(BOTW_CPU -mcpu=apple-a16)
 
 # ---- recompiled guest code (same flags as the macOS build) ----------------------------------
 file(GLOB GUEST_SOURCES CONFIGURE_DEPENDS
@@ -49,7 +49,7 @@ target_compile_options(guest PRIVATE -O2 -gline-tables-only -w -fwrapv -fno-stri
   -ffp-contract=off)
 file(GLOB BIG_SOURCES CONFIGURE_DEPENDS ${ROOT}/generated/big_*.cpp)
 file(GLOB HUGE_SOURCES CONFIGURE_DEPENDS ${ROOT}/generated/huge_*.cpp)
-set_source_files_properties(${BIG_SOURCES} PROPERTIES COMPILE_OPTIONS "-O1")
+set_source_files_properties(${BIG_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2")
 set_source_files_properties(${HUGE_SOURCES} PROPERTIES COMPILE_OPTIONS "-O0")
 
 # ---- vendored Cemu Latte GPU + shims ---------------------------------------------------------
@@ -77,7 +77,7 @@ target_include_directories(cemu_gpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/compat
 target_link_libraries(cemu_gpu PRIVATE fmt::fmt zstd::libzstd_static)
 target_compile_definitions(cemu_gpu PRIVATE BOOST_NOWIDE_NO_LIB ENABLE_METAL BOTWRECOMP IMGUI_IMPL_METAL_CPP
   EMULATOR_VERSION_MAJOR=2 EMULATOR_VERSION_MINOR=6 EMULATOR_VERSION_PATCH=0 EMULATOR_HASH=a53cf0e)
-target_compile_options(cemu_gpu PRIVATE -w -O2 -g1
+target_compile_options(cemu_gpu PRIVATE -w -O3 -g1 ${BOTW_CPU} -flto=thin
   "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/compat/botw_ios_platform.h" "SHELL:-include Common/precompiled.h")
 
 # ---- runtime + iOS host layer -----------------------------------------------------------------
@@ -90,8 +90,9 @@ add_executable(BotWRecomp MACOSX_BUNDLE ${RUNTIME_SOURCES} ${IOS_SOURCES}
   $<TARGET_OBJECTS:guest> $<TARGET_OBJECTS:cemu_gpu>)
 target_include_directories(BotWRecomp PRIVATE ${ROOT}/runtime/include ${ROOT}/runtime/src ${ROOT}/generated
 )
-target_compile_options(BotWRecomp PRIVATE -Wall -Wno-unused-function -Wno-unused-variable -fwrapv ${BOTW_CPU}
+target_compile_options(BotWRecomp PRIVATE -O3 -Wall -Wno-unused-function -Wno-unused-variable -fwrapv ${BOTW_CPU} -flto=thin
   $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
+target_link_options(BotWRecomp PRIVATE -flto=thin)
 target_link_libraries(BotWRecomp PRIVATE z SDL3::SDL3-static fmt::fmt zstd::libzstd_static
   "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework UIKit"
   "-framework CoreGraphics" "-framework ImageIO" "-framework UniformTypeIdentifiers" "-framework VideoToolbox"

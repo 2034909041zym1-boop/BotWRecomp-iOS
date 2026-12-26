@@ -119,6 +119,25 @@ MTL::Texture* LatteTextureViewMtl::GetSwizzledView(uint32 gpuSamplerSwizzle)
     return texture;
 }
 
+static bool IsSameOrSRGBFormatPair(MTL::PixelFormat a, MTL::PixelFormat b)
+{
+    if (a == b)
+        return true;
+    auto canonical = [](MTL::PixelFormat f) -> MTL::PixelFormat {
+        switch (f)
+        {
+        case MTL::PixelFormatRGBA8Unorm_sRGB: return MTL::PixelFormatRGBA8Unorm;
+        case MTL::PixelFormatBGRA8Unorm_sRGB: return MTL::PixelFormatBGRA8Unorm;
+        case MTL::PixelFormatBC1_RGBA_sRGB:   return MTL::PixelFormatBC1_RGBA;
+        case MTL::PixelFormatBC2_RGBA_sRGB:   return MTL::PixelFormatBC2_RGBA;
+        case MTL::PixelFormatBC3_RGBA_sRGB:   return MTL::PixelFormatBC3_RGBA;
+        case MTL::PixelFormatBC7_RGBAUnorm_sRGB: return MTL::PixelFormatBC7_RGBAUnorm;
+        default: return f;
+        }
+    };
+    return canonical(a) == canonical(b);
+}
+
 MTL::Texture* LatteTextureViewMtl::CreateSwizzledView(uint32 gpuSamplerSwizzle)
 {
     uint32 compSelR = (gpuSamplerSwizzle >> 16) & 0x7;
@@ -185,7 +204,31 @@ MTL::Texture* LatteTextureViewMtl::CreateSwizzledView(uint32 gpuSamplerSwizzle)
     levelCount = std::max(levelCount, (uint32)1);
 
     auto pixelFormat = GetMtlPixelFormat(format, m_baseTexture->isDepth);
-    MTL::Texture* texture = m_baseTexture->GetTexture()->newTextureView(pixelFormat, textureType, NS::Range::Make(baseLevel, levelCount), NS::Range::Make(baseLayer, layerCount), swizzle);
+    MTL::Texture* baseTex = m_baseTexture->GetTexture();
+
+    const bool isIdentitySwizzle =
+        swizzle.red == MTL::TextureSwizzleRed &&
+        swizzle.green == MTL::TextureSwizzleGreen &&
+        swizzle.blue == MTL::TextureSwizzleBlue &&
+        swizzle.alpha == MTL::TextureSwizzleAlpha;
+
+    if (isIdentitySwizzle &&
+        pixelFormat == baseTex->pixelFormat() &&
+        textureType == baseTex->textureType() &&
+        baseLevel == 0 && levelCount == baseTex->mipmapLevelCount() &&
+        baseLayer == 0 && layerCount == baseTex->arrayLength())
+    {
+        return baseTex->retain();
+    }
+
+    if (!IsSameOrSRGBFormatPair(baseTex->pixelFormat(), pixelFormat) &&
+        !(baseTex->usage() & MTL::TextureUsagePixelFormatView))
+    {
+        m_baseTexture->EnablePixelFormatView();
+        baseTex = m_baseTexture->GetTexture();
+    }
+
+    MTL::Texture* texture = baseTex->newTextureView(pixelFormat, textureType, NS::Range::Make(baseLevel, levelCount), NS::Range::Make(baseLayer, layerCount), swizzle);
 
     return texture;
 }

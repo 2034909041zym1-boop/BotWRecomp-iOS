@@ -21,6 +21,11 @@ public:
         return GetSwizzledView(RGBA_SWIZZLE);
     }
 
+    class LatteTextureMtl* GetBaseTexture() const
+    {
+        return m_baseTexture;
+    }
+
 private:
 	class MetalRenderer* m_mtlr;
 

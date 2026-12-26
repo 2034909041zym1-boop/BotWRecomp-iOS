@@ -343,6 +343,7 @@ public:
     }
 
     void SetBuffer(MTL::RenderCommandEncoder* renderCommandEncoder, MetalShaderType shaderType, MTL::Buffer* buffer, size_t offset, uint32 index);
+    void SetBytes(MTL::RenderCommandEncoder* renderCommandEncoder, MetalShaderType shaderType, const void* bytes, size_t length, uint32 index);
     void SetTexture(MTL::RenderCommandEncoder* renderCommandEncoder, MetalShaderType shaderType, MTL::Texture* texture, uint32 index);
     void SetSamplerState(MTL::RenderCommandEncoder* renderCommandEncoder, MetalShaderType shaderType, MTL::SamplerState* samplerState, uint32 index);
 
@@ -361,6 +362,12 @@ public:
     void BindStageResources(MTL::RenderCommandEncoder* renderCommandEncoder, LatteDecompilerShader* shader, bool usesGeometryShader);
 
     void ClearColorTextureInternal(MTL::Texture* mtlTexture, sint32 sliceIndex, sint32 mipIndex, float r, float g, float b, float a);
+    void ExecuteDepthClearInternal(MTL::Texture* mtlTexture, uint32 sliceIndex, sint32 mipIndex, bool clearDepth, bool clearStencil, float depthValue, uint32 stencilValue);
+    void FlushPendingClear(class LatteTextureMtl* tex);
+    void FlushAllPendingClears();
+    void OnTextureDestroyed(class LatteTextureMtl* tex);
+    bool IsTextureInActiveRenderPass(const class LatteTextureMtl* tex) const;
+    void FlushPendingClearsForBoundTextures(LatteDecompilerShader* vs, LatteDecompilerShader* gs, LatteDecompilerShader* ps);
 
     void CopyBufferToBuffer(MTL::Buffer* src, uint32 srcOffset, MTL::Buffer* dst, uint32 dstOffset, uint32 size, MTL::RenderStages after, MTL::RenderStages before);
 
@@ -523,7 +530,11 @@ private:
 #endif
 
 	// Void vertex pipelines
-	class MetalVoidVertexPipeline* m_copyBufferToBufferPipeline;
+	class MetalVoidVertexPipeline* m_copyBufferToBufferPipeline = nullptr;
+	class MetalVoidVertexPipeline* m_copyBufferToBuffer16Pipeline = nullptr;
+
+	// Deferred clears merged into subsequent render passes as LoadActionClear
+	std::vector<class LatteTextureMtl*> m_pendingClearTextures;
 
 	// Synchronization resources
 	MTL::SharedEvent* m_event = nullptr;

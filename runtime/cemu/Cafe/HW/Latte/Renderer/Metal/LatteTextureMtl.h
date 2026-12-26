@@ -18,8 +18,26 @@ public:
 	}
 
 	void AllocateOnHost() override;
+	void EnablePixelFormatView();
 
 	bool m_isAlternateFormat{}; // true if Metal pixel format does not 1:1 match Latte format
+
+	struct PendingClear
+	{
+		bool active = false;
+		bool isDepth = false;
+		bool clearDepth = false;
+		bool clearStencil = false;
+		sint32 slice = 0;
+		sint32 mip = 0;
+		float r = 0.0f;
+		float g = 0.0f;
+		float b = 0.0f;
+		float a = 0.0f;
+		float depth = 0.0f;
+		uint32 stencil = 0;
+	};
+	PendingClear m_pendingClear{};
 
 protected:
 	LatteTextureView* CreateView(Latte::E_DIM dim, Latte::E_GX2SURFFMT format, sint32 firstMip, sint32 mipCount, sint32 firstSlice, sint32 sliceCount) override;
