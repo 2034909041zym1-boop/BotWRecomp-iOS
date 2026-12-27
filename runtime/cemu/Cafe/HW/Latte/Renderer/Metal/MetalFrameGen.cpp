@@ -65,29 +65,41 @@ inline half median9(thread half* v) {
     return v[4];
 }
 
-kernel void fg_copy_frame(
-    texture2d<half, access::read>  src [[texture(0)]],
-    texture2d<half, access::write> dst [[texture(1)]],
+// Fused full-res frame copy + 1/2-res luma downsample (reads srcTex once instead of twice!)
+kernel void fg_copy_and_luma1(
+    texture2d<half, access::read>  src      [[texture(0)]],
+    texture2d<half, access::write> dstFrame [[texture(1)]],
+    texture2d<half, access::write> dstLuma1 [[texture(2)]],
     constant FGParams& p [[buffer(0)]],
     uint2 gid [[thread_position_in_grid]])
 {
-    if (gid.x >= p.w || gid.y >= p.h) return;
-    half4 c = src.read(gid);
-    if (p.isSRGB != 0u) c.rgb = linear_to_srgb(c.rgb);
-    dst.write(c, gid);
-}
+    uint2 base = gid * 2u;
+    if (base.x >= p.w || base.y >= p.h) return;
 
-kernel void fg_downsample_luma1(
-    texture2d<half, access::sample> src [[texture(0)]],
-    texture2d<half, access::write>  dst [[texture(1)]],
-    sampler samp [[sampler(0)]],
-    constant FGParams& p [[buffer(0)]],
-    uint2 gid [[thread_position_in_grid]])
-{
-    if (gid.x >= p.dstW || gid.y >= p.dstH) return;
-    float2 uv = (float2(gid) + 0.5f) / float2(p.dstW, p.dstH);
-    half3 c = src.sample(samp, uv).rgb;
-    dst.write(half4(rgb_luma(c), 0.0h, 0.0h, 1.0h), gid);
+    uint x1 = min(base.x + 1u, p.w - 1u);
+    uint y1 = min(base.y + 1u, p.h - 1u);
+
+    half4 c00 = src.read(uint2(base.x, base.y));
+    half4 c10 = src.read(uint2(x1,     base.y));
+    half4 c01 = src.read(uint2(base.x, y1));
+    half4 c11 = src.read(uint2(x1,     y1));
+
+    if (gid.x < p.dstW && gid.y < p.dstH) {
+        half3 avg = half(0.25h) * (c00.rgb + c10.rgb + c01.rgb + c11.rgb);
+        dstLuma1.write(half4(rgb_luma(avg), 0.0h, 0.0h, 1.0h), gid);
+    }
+
+    if (p.isSRGB != 0u) {
+        c00.rgb = linear_to_srgb(c00.rgb);
+        c10.rgb = linear_to_srgb(c10.rgb);
+        c01.rgb = linear_to_srgb(c01.rgb);
+        c11.rgb = linear_to_srgb(c11.rgb);
+    }
+
+    dstFrame.write(c00, uint2(base.x, base.y));
+    if (base.x + 1u < p.w) dstFrame.write(c10, uint2(base.x + 1u, base.y));
+    if (base.y + 1u < p.h) dstFrame.write(c01, uint2(base.x, base.y + 1u));
+    if (base.x + 1u < p.w && base.y + 1u < p.h) dstFrame.write(c11, uint2(base.x + 1u, base.y + 1u));
 }
 
 kernel void fg_downsample_luma(
@@ -549,8 +561,7 @@ MetalFrameGen::MetalFrameGen(MTL::Device* device) : m_device(device)
 MetalFrameGen::~MetalFrameGen()
 {
     ReleaseTextures();
-    if (m_psoCopy) m_psoCopy->release();
-    if (m_psoLuma1) m_psoLuma1->release();
+    if (m_psoCopyAndLuma1) m_psoCopyAndLuma1->release();
     if (m_psoLumaDown) m_psoLumaDown->release();
     if (m_psoFlowL4) m_psoFlowL4->release();
     if (m_psoFlowMedian) m_psoFlowMedian->release();
@@ -597,8 +608,7 @@ bool MetalFrameGen::EnsurePipelines()
         return pso;
     };
 
-    m_psoCopy = makePSO("fg_copy_frame");
-    m_psoLuma1 = makePSO("fg_downsample_luma1");
+    m_psoCopyAndLuma1 = makePSO("fg_copy_and_luma1");
     m_psoLumaDown = makePSO("fg_downsample_luma");
     m_psoFlowL4 = makePSO("fg_flow_l4");
     m_psoFlowMedian = makePSO("fg_flow_median");
@@ -614,7 +624,7 @@ bool MetalFrameGen::EnsurePipelines()
     sampDesc->setTAddressMode(MTL::SamplerAddressModeClampToEdge);
     m_linearSampler = m_device->newSamplerState(sampDesc);
 
-    if (!m_psoCopy || !m_psoLuma1 || !m_psoLumaDown || !m_psoFlowL4 ||
+    if (!m_psoCopyAndLuma1 || !m_psoLumaDown || !m_psoFlowL4 ||
         !m_psoFlowMedian || !m_psoFlowRefineL3 || !m_psoFlowRefineL2 ||
         !m_psoFlowSmooth || !m_psoInterpolate || !m_linearSampler)
     {
@@ -746,26 +756,21 @@ bool MetalFrameGen::Process(MTL::CommandBuffer* cmdBuf, MTL::Texture* srcTex, bo
 
     FGParams p{w, h, w, h, w, h, isSRGB ? 1u : 0u, 0.16f};
 
-    // 1. Copy srcTex into m_frameTex[curr]
-    enc->setComputePipelineState(m_psoCopy);
+    // 1. Fused copy srcTex -> m_frameTex[curr] + 1/2-res luma -> m_luma1[curr] (1 pass instead of 2)
+    p.dstW = w2; p.dstH = h2; p.srcW = w; p.srcH = h;
+    enc->setComputePipelineState(m_psoCopyAndLuma1);
     enc->setTexture(srcTex, 0);
     enc->setTexture(m_frameTex[curr], 1);
+    enc->setTexture(m_luma1[curr], 2);
     enc->setBytes(&p, sizeof(p), 0);
-    dispatch(w, h);
+    dispatch((w + 1u) / 2u, (h + 1u) / 2u);
 
-    // 2. Build 4-level luma pyramid for curr (1/2 -> 1/4 -> 1/8 -> 1/16)
-    p.dstW = w2; p.dstH = h2; p.srcW = w; p.srcH = h;
-    enc->setComputePipelineState(m_psoLuma1);
-    enc->setTexture(srcTex, 0);
-    enc->setTexture(m_luma1[curr], 1);
-    enc->setSamplerState(m_linearSampler, 0);
-    enc->setBytes(&p, sizeof(p), 0);
-    dispatch(w2, h2);
-
+    // 2. Build remaining luma pyramid levels (1/4 -> 1/8 -> 1/16)
     p.dstW = w4; p.dstH = h4; p.srcW = w2; p.srcH = h2;
     enc->setComputePipelineState(m_psoLumaDown);
     enc->setTexture(m_luma1[curr], 0);
     enc->setTexture(m_luma2[curr], 1);
+    enc->setSamplerState(m_linearSampler, 0);
     enc->setBytes(&p, sizeof(p), 0);
     dispatch(w4, h4);
 

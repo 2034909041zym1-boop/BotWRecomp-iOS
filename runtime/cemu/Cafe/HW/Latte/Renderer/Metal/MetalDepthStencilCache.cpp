@@ -16,9 +16,16 @@ MetalDepthStencilCache::~MetalDepthStencilCache()
 MTL::DepthStencilState* MetalDepthStencilCache::GetDepthStencilState(const LatteContextRegister& lcr)
 {
     uint64 stateHash = CalculateDepthStencilHash(lcr);
+    auto& slot = m_lookaside[(stateHash ^ (stateHash >> 6)) & (kLookasideSize - 1)];
+    if (slot.state && slot.key == stateHash)
+        return slot.state;
+
     auto& depthStencilState = m_depthStencilCache[stateHash];
     if (depthStencilState)
+    {
+        slot = {stateHash, depthStencilState};
         return depthStencilState;
+    }
 
 	// Depth stencil state
 	bool depthEnable = lcr.DB_DEPTH_CONTROL.get_Z_ENABLE();
@@ -84,6 +91,7 @@ MTL::DepthStencilState* MetalDepthStencilCache::GetDepthStencilState(const Latte
 	}
 
 	depthStencilState = m_mtlr->GetDevice()->newDepthStencilState(desc);
+	slot = {stateHash, depthStencilState};
 
 	return depthStencilState;
 }

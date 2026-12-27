@@ -444,7 +444,11 @@ void MetalRenderer::SwapBuffers(bool swapTV, bool swapDRC)
     CommitCommandBuffer();
 
     if (botw_is_background())
+    {
+        if (m_pipelineCache)
+            m_pipelineCache->FlushBinaryArchive(true);
         botw_wait_while_background();
+    }
 
     // Debug
     g_last_render_passes.store(m_performanceMonitor.m_renderPasses, std::memory_order_relaxed);

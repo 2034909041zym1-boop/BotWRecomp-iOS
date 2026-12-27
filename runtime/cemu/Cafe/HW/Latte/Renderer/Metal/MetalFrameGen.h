@@ -28,8 +28,7 @@ private:
 
     MTL::Device* m_device = nullptr;
     MTL::Library* m_library = nullptr;
-    MTL::ComputePipelineState* m_psoCopy = nullptr;
-    MTL::ComputePipelineState* m_psoLuma1 = nullptr;
+    MTL::ComputePipelineState* m_psoCopyAndLuma1 = nullptr;
     MTL::ComputePipelineState* m_psoLumaDown = nullptr;
     MTL::ComputePipelineState* m_psoFlowL4 = nullptr;
     MTL::ComputePipelineState* m_psoFlowMedian = nullptr;

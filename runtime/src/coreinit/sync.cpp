@@ -1,67 +1,163 @@
 // coreinit synchronization: OSMutex, OSFastMutex, OSEvent, OSSemaphore, OSRendezvous,
 // OSMessageQueue and the GHS C-library locks. State lives in the guest structs where games may
-// look; waiting uses per-object host condition variables under threads::g_klock.
+// look; mutexes use a lock-free atomic fast path + per-object wait CV, and events/semaphores/
+// message queues use per-object locks (no global g_klock bottleneck).
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <mutex>
 #include <unordered_map>
 
 #include "hle.h"
 #include "thread.h"
 
-using threads::g_klock;
 using threads::GuestThread;
 
 namespace {
-std::unordered_map<uint32_t, std::condition_variable*> g_cvs;
-std::condition_variable& cv(uint32_t obj) {
-    auto& p = g_cvs[obj];
-    if (!p) p = new std::condition_variable;
-    return *p;
+
+// Per-object mutex/cv for events, semaphores, rendezvous, message queues (eliminates global g_klock contention).
+struct SyncEntry {
+    std::mutex mu;
+    std::condition_variable cv;
+};
+
+constexpr size_t kTlsCacheSize = 64;
+constexpr size_t kTlsCacheMask = kTlsCacheSize - 1;
+
+inline size_t sync_hash(uint32_t addr) {
+    uint32_t h = addr ^ (addr >> 7) ^ (addr >> 15);
+    return (size_t)(h & kTlsCacheMask);
 }
 
-// ---- recursive mutexes (OSMutex and OSFastMutex share the implementation) ----------------
-struct MutexState {
-    GuestThread* owner = nullptr;
-    int count = 0;
+std::mutex g_sync_table_mu;
+std::unordered_map<uint32_t, SyncEntry*> g_sync_table;
+
+struct SyncTlsSlot {
+    uint32_t addr = 0;
+    SyncEntry* entry = nullptr;
 };
-std::unordered_map<uint32_t, MutexState> g_mutexes;
+
+SyncEntry& get_sync(uint32_t obj) {
+    thread_local SyncTlsSlot tls[kTlsCacheSize]{};
+    auto& slot = tls[sync_hash(obj)];
+    if (slot.entry && slot.addr == obj) return *slot.entry;
+
+    SyncEntry* e = nullptr;
+    {
+        std::lock_guard<std::mutex> l(g_sync_table_mu);
+        auto& p = g_sync_table[obj];
+        if (!p) p = new SyncEntry();
+        e = p;
+    }
+    slot.addr = obj;
+    slot.entry = e;
+    return *e;
+}
+
+// ---- recursive mutexes (OSMutex, OSFastMutex, GHS locks): lock-free uncontended fast path ----
+struct FastMutexEntry {
+    std::atomic<GuestThread*> owner{nullptr};
+    int count = 0;  // guarded by owner == current thread
+    std::atomic<uint32_t> waiters{0};
+    std::mutex wait_mu;
+    std::condition_variable wait_cv;
+};
+
+std::mutex g_mutex_table_mu;
+std::unordered_map<uint32_t, FastMutexEntry*> g_mutex_table;
+
+struct MutexTlsSlot {
+    uint32_t addr = 0;
+    FastMutexEntry* entry = nullptr;
+};
+
+FastMutexEntry* get_mutex(uint32_t m) {
+    thread_local MutexTlsSlot tls[kTlsCacheSize]{};
+    auto& slot = tls[sync_hash(m)];
+    if (slot.entry && slot.addr == m) return slot.entry;
+
+    FastMutexEntry* e = nullptr;
+    {
+        std::lock_guard<std::mutex> l(g_mutex_table_mu);
+        auto& p = g_mutex_table[m];
+        if (!p) p = new FastMutexEntry();
+        e = p;
+    }
+    slot.addr = m;
+    slot.entry = e;
+    return e;
+}
 
 void mutex_lock(uint32_t m) {
     GuestThread* me = threads::current();
-    std::unique_lock<std::mutex> l(g_klock);
-    MutexState& s = g_mutexes[m];
-    if (s.owner != me && s.owner) {
-        threads::WaitMark w("mutex", m);
-        cv(m).wait(l, [&] { return s.owner == nullptr; });
+    FastMutexEntry* e = get_mutex(m);
+
+    // Fast path 1: recursive lock by current owner (zero atomics!)
+    if (e->owner.load(std::memory_order_relaxed) == me && me != nullptr) {
+        e->count++;
+        return;
     }
-    s.owner = me;
-    s.count++;
+
+    // Fast path 2: uncontended acquire (single LSE CAS, zero kernel lock)
+    GuestThread* expected = nullptr;
+    if (me != nullptr &&
+        e->owner.compare_exchange_strong(expected, me, std::memory_order_acquire, std::memory_order_relaxed)) {
+        e->count = 1;
+        return;
+    }
+
+    // Contended slow path (Dekker seq_cst protocol with per-mutex wait_mu/wait_cv: zero lost wakeups)
+    threads::WaitMark w("mutex", m);
+    std::unique_lock<std::mutex> wl(e->wait_mu);
+    e->waiters.fetch_add(1, std::memory_order_seq_cst);
+    for (;;) {
+        GuestThread* exp = nullptr;
+        if (e->owner.compare_exchange_strong(exp, me, std::memory_order_seq_cst, std::memory_order_relaxed)) {
+            e->count = 1;
+            break;
+        }
+        e->wait_cv.wait(wl);
+    }
+    e->waiters.fetch_sub(1, std::memory_order_release);
 }
+
 bool mutex_trylock(uint32_t m) {
     GuestThread* me = threads::current();
-    std::lock_guard<std::mutex> l(g_klock);
-    MutexState& s = g_mutexes[m];
-    if (s.owner && s.owner != me) return false;
-    s.owner = me;
-    s.count++;
-    return true;
+    FastMutexEntry* e = get_mutex(m);
+    if (e->owner.load(std::memory_order_relaxed) == me && me != nullptr) {
+        e->count++;
+        return true;
+    }
+    GuestThread* expected = nullptr;
+    if (e->owner.compare_exchange_strong(expected, me, std::memory_order_acquire, std::memory_order_relaxed)) {
+        e->count = 1;
+        return true;
+    }
+    return false;
 }
+
 void mutex_unlock(uint32_t m) {
     GuestThread* me = threads::current();
-    std::lock_guard<std::mutex> l(g_klock);
-    MutexState& s = g_mutexes[m];
-    if (s.owner != me) {
+    FastMutexEntry* e = get_mutex(m);
+    if (e->owner.load(std::memory_order_relaxed) != me) {
         LOG("mutex %08x unlocked by a non-owner (%s)", m, me ? me->name.c_str() : "?");
         return;
     }
-    if (--s.count == 0) {
-        s.owner = nullptr;
-        cv(m).notify_one();
+    if (--e->count > 0) return;
+
+    e->owner.store(nullptr, std::memory_order_seq_cst);
+    if (e->waiters.load(std::memory_order_seq_cst) > 0) {
+        std::lock_guard<std::mutex> wl(e->wait_mu);
+        e->wait_cv.notify_one();
     }
 }
+
 void mutex_init(uint32_t m) {
-    std::lock_guard<std::mutex> l(g_klock);
-    g_mutexes[m] = MutexState{};
+    FastMutexEntry* e = get_mutex(m);
+    std::lock_guard<std::mutex> wl(e->wait_mu);
+    e->count = 0;
+    e->owner.store(nullptr, std::memory_order_seq_cst);
+    if (e->waiters.load(std::memory_order_relaxed) > 0) e->wait_cv.notify_all();
 }
 }  // namespace
 
@@ -107,33 +203,43 @@ void init_event(uint32_t e, int initial, int mode) {
     mem::w32(e + 0x20, mode);
 }
 void signal_event(uint32_t e) {
-    std::lock_guard<std::mutex> l(g_klock);
+    SyncEntry& se = get_sync(e);
+    std::lock_guard<std::mutex> l(se.mu);
     mem::w32(e + 0x0C, 1);
-    if (mem::r32(e + 0x20) == 1) cv(e).notify_one();
-    else cv(e).notify_all();
+    if (mem::r32(e + 0x20) == 1) se.cv.notify_one();
+    else se.cv.notify_all();
 }
 }  // namespace coreinit
 
 HLE_EXPORT(coreinit, OSInitEvent) { coreinit::init_event(ARG(0), ARG(1), ARG(2)); }
 HLE_EXPORT(coreinit, OSSignalEvent) { coreinit::signal_event(ARG(0)); }
 HLE_EXPORT(coreinit, OSResetEvent) {
-    std::lock_guard<std::mutex> l(g_klock);
-    mem::w32(ARG(0) + 0x0C, 0);
+    uint32_t e = ARG(0);
+    SyncEntry& se = get_sync(e);
+    std::lock_guard<std::mutex> l(se.mu);
+    mem::w32(e + 0x0C, 0);
 }
 HLE_EXPORT(coreinit, OSWaitEvent) {
     uint32_t e = ARG(0);
-    threads::WaitMark w("event", e);
-    std::unique_lock<std::mutex> l(g_klock);
-    cv(e).wait(l, [&] { return mem::r32(e + 0x0C) != 0; });
+    SyncEntry& se = get_sync(e);
+    std::unique_lock<std::mutex> l(se.mu);
+    if (mem::r32(e + 0x0C) == 0) {
+        threads::WaitMark w("event", e);
+        se.cv.wait(l, [&] { return mem::r32(e + 0x0C) != 0; });
+    }
     if (mem::r32(e + 0x20) == 1) mem::w32(e + 0x0C, 0);
 }
 // BOOL OSWaitEventWithTimeout(OSEvent*, OSTime timeout_ns)
 HLE_EXPORT(coreinit, OSWaitEventWithTimeout) {
     uint32_t e = ARG(0);
     uint64_t ns = ARG64(2);
-    threads::WaitMark w("event/timeout", e);
-    std::unique_lock<std::mutex> l(g_klock);
-    bool ok = cv(e).wait_for(l, std::chrono::nanoseconds(ns), [&] { return mem::r32(e + 0x0C) != 0; });
+    SyncEntry& se = get_sync(e);
+    std::unique_lock<std::mutex> l(se.mu);
+    bool ok = mem::r32(e + 0x0C) != 0;
+    if (!ok) {
+        threads::WaitMark w("event/timeout", e);
+        ok = se.cv.wait_for(l, std::chrono::nanoseconds(ns), [&] { return mem::r32(e + 0x0C) != 0; });
+    }
     if (ok && mem::r32(e + 0x20) == 1) mem::w32(e + 0x0C, 0);
     RET(ok);
 }
@@ -147,24 +253,30 @@ HLE_EXPORT(coreinit, OSInitSemaphore) {
 }
 HLE_EXPORT(coreinit, OSWaitSemaphore) {
     uint32_t s = ARG(0);
-    threads::WaitMark w("semaphore", s);
-    std::unique_lock<std::mutex> l(g_klock);
-    cv(s).wait(l, [&] { return (int32_t)mem::r32(s + 0x0C) > 0; });
+    SyncEntry& se = get_sync(s);
+    std::unique_lock<std::mutex> l(se.mu);
+    if ((int32_t)mem::r32(s + 0x0C) <= 0) {
+        threads::WaitMark w("semaphore", s);
+        se.cv.wait(l, [&] { return (int32_t)mem::r32(s + 0x0C) > 0; });
+    }
     int32_t v = (int32_t)mem::r32(s + 0x0C);
     mem::w32(s + 0x0C, v - 1);
     RET(v);
 }
 HLE_EXPORT(coreinit, OSSignalSemaphore) {
     uint32_t s = ARG(0);
-    std::lock_guard<std::mutex> l(g_klock);
+    SyncEntry& se = get_sync(s);
+    std::lock_guard<std::mutex> l(se.mu);
     int32_t v = (int32_t)mem::r32(s + 0x0C);
     mem::w32(s + 0x0C, v + 1);
-    cv(s).notify_one();
+    se.cv.notify_one();
     RET(v);
 }
 HLE_EXPORT(coreinit, OSGetSemaphoreCount) {
-    std::lock_guard<std::mutex> l(g_klock);
-    RET(mem::r32(ARG(0) + 0x0C));
+    uint32_t s = ARG(0);
+    SyncEntry& se = get_sync(s);
+    std::lock_guard<std::mutex> l(se.mu);
+    RET(mem::r32(s + 0x0C));
 }
 
 // ---- rendezvous: core[3] arrival flags ---------------------------------------------------------
@@ -175,11 +287,12 @@ HLE_EXPORT(coreinit, OSInitRendezvous) {
 HLE_EXPORT(coreinit, OSWaitRendezvous) {
     uint32_t r = ARG(0), mask = ARG(1);
     int core = c->core;
+    SyncEntry& se = get_sync(r);
     threads::WaitMark w("rendezvous", r);
-    std::unique_lock<std::mutex> l(g_klock);
+    std::unique_lock<std::mutex> l(se.mu);
     mem::w32(r + 4 * core, 1);
-    cv(r).notify_all();
-    cv(r).wait(l, [&] {
+    se.cv.notify_all();
+    se.cv.wait(l, [&] {
         for (int k = 0; k < 3; k++)
             if ((mask & (1u << k)) && !mem::r32(r + 4 * k)) return false;
         return true;
@@ -202,7 +315,8 @@ HLE_EXPORT(coreinit, OSInitMessageQueue) {
 // BOOL OSSendMessage(q, msg, flags): flags 1 = block, 2 = jam (front)
 HLE_EXPORT(coreinit, OSSendMessage) {
     uint32_t q = ARG(0), msg = ARG(1), flags = ARG(2);
-    std::unique_lock<std::mutex> l(g_klock);
+    SyncEntry& se = get_sync(q);
+    std::unique_lock<std::mutex> l(se.mu);
     uint32_t cap = mem::r32(q + Q_CAP);
     if (mem::r32(q + Q_USED) >= cap) {
         if (!(flags & 1)) {
@@ -210,7 +324,7 @@ HLE_EXPORT(coreinit, OSSendMessage) {
             return;
         }
         threads::WaitMark w("msgq send", q);
-        cv(q).wait(l, [&] { return mem::r32(q + Q_USED) < cap; });
+        se.cv.wait(l, [&] { return mem::r32(q + Q_USED) < cap; });
     }
     uint32_t first = mem::r32(q + Q_FIRST), used = mem::r32(q + Q_USED);
     uint32_t slot;
@@ -223,31 +337,33 @@ HLE_EXPORT(coreinit, OSSendMessage) {
     }
     memcpy(mem::host(mem::r32(q + Q_MSGS) + slot * 16), mem::host(msg), 16);
     mem::w32(q + Q_USED, used + 1);
-    cv(q).notify_all();
+    se.cv.notify_all();
     RET(1);
 }
 // BOOL OSReceiveMessage(q, msg, flags): flags 1 = block
 HLE_EXPORT(coreinit, OSReceiveMessage) {
     uint32_t q = ARG(0), msg = ARG(1), flags = ARG(2);
-    std::unique_lock<std::mutex> l(g_klock);
+    SyncEntry& se = get_sync(q);
+    std::unique_lock<std::mutex> l(se.mu);
     if (mem::r32(q + Q_USED) == 0) {
         if (!(flags & 1)) {
             RET(0);
             return;
         }
         threads::WaitMark w("msgq receive", q);
-        cv(q).wait(l, [&] { return mem::r32(q + Q_USED) != 0; });
+        se.cv.wait(l, [&] { return mem::r32(q + Q_USED) != 0; });
     }
     uint32_t first = mem::r32(q + Q_FIRST), cap = mem::r32(q + Q_CAP);
     memcpy(mem::host(msg), mem::host(mem::r32(q + Q_MSGS) + first * 16), 16);
     mem::w32(q + Q_FIRST, (first + 1) % cap);
     mem::w32(q + Q_USED, mem::r32(q + Q_USED) - 1);
-    cv(q).notify_all();
+    se.cv.notify_all();
     RET(1);
 }
 HLE_EXPORT(coreinit, OSPeekMessage) {
     uint32_t q = ARG(0), msg = ARG(1);
-    std::lock_guard<std::mutex> l(g_klock);
+    SyncEntry& se = get_sync(q);
+    std::lock_guard<std::mutex> l(se.mu);
     if (mem::r32(q + Q_USED) == 0) {
         RET(0);
         return;

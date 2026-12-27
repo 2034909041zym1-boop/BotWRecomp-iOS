@@ -89,9 +89,16 @@ MetalSamplerCache::~MetalSamplerCache()
 MTL::SamplerState* MetalSamplerCache::GetSamplerState(const LatteContextRegister& lcr, LatteConst::ShaderType shaderType, uint32 stageSamplerIndex, const _LatteRegisterSetSampler* samplerWords)
 {
     uint64 stateHash = CalculateSamplerHash(lcr, shaderType, stageSamplerIndex, samplerWords);
+    auto& slot = m_lookaside[(stateHash ^ (stateHash >> 7)) & (kLookasideSize - 1)];
+    if (slot.state && slot.key == stateHash)
+        return slot.state;
+
     auto& samplerState = m_samplerCache[stateHash];
     if (samplerState)
+    {
+        slot = {stateHash, samplerState};
         return samplerState;
+    }
 
 	// Sampler state
 
@@ -170,6 +177,7 @@ MTL::SamplerState* MetalSamplerCache::GetSamplerState(const LatteContextRegister
     samplerDescriptor->setBorderColor(borderColor);
 
     samplerState = m_mtlr->GetDevice()->newSamplerState(samplerDescriptor);
+    slot = {stateHash, samplerState};
 
     return samplerState;
 }
