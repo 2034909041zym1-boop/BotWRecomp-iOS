@@ -603,10 +603,10 @@ private:
 	class MetalFrameGen* m_frameGen = nullptr;
 	bool m_fgInterpolatedThisFrame = false;
 	bool m_fgActive = false;
-	double m_fgDelaySec = 0.006;
+	double m_fgDelayInterpSec = 0.0065;
+	double m_fgDelayRealSec = 0.0065;
 	uint64_t m_fgLastNs = 0;
 	double m_fgSmoothDt = 0.017;
-	double m_fgBudget = 0.0;
 
 	void EnsureImGuiBackend();
 

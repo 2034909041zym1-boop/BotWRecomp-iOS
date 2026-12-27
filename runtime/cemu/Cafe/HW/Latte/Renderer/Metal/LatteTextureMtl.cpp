@@ -4,13 +4,6 @@
 #include "Cafe/HW/Latte/Renderer/Metal/MetalRenderer.h"
 #include "Cafe/HW/Latte/Renderer/Metal/LatteToMtl.h"
 
-#include <atomic>
-
-extern std::atomic<int> g_opt_omit_pfv;
-extern std::atomic<uint32_t> g_diag_pfv_promotes;
-extern std::atomic<uint32_t> g_diag_pfv_inpass_blocks;
-extern void log_write(const char* fmt, ...);
-
 LatteTextureMtl::LatteTextureMtl(class MetalRenderer* mtlRenderer, Latte::E_DIM dim, MPTR physAddress, MPTR physMipAddress, Latte::E_GX2SURFFMT format, uint32 width, uint32 height, uint32 depth, uint32 pitch, uint32 mipLevels, uint32 swizzle,
 	Latte::E_HWTILEMODE tileMode, bool isDepth)
 	: LatteTexture(dim, physAddress, physMipAddress, format, width, height, depth, pitch, mipLevels, swizzle, tileMode, isDepth), m_mtlr(mtlRenderer)
@@ -91,8 +84,7 @@ LatteTextureMtl::LatteTextureMtl(class MetalRenderer* mtlRenderer, Latte::E_DIM 
 	// views do not require PixelFormatView). Combined depth-stencil formats keep it for stencil views,
 	// and rare cross-format views lazily promote via EnablePixelFormatView().
 	MTL::TextureUsage usage = MTL::TextureUsageShaderRead;
-	if (!g_opt_omit_pfv.load(std::memory_order_relaxed) ||
-	    (isDepth && GetMtlPixelFormatInfo(format, true).hasStencil))
+	if (isDepth && GetMtlPixelFormatInfo(format, true).hasStencil)
 		usage |= MTL::TextureUsagePixelFormatView;
 	if (FormatIsRenderable(format))
 		usage |= MTL::TextureUsageRenderTarget;
@@ -110,22 +102,9 @@ LatteTextureMtl::~LatteTextureMtl()
 
 void LatteTextureMtl::EnablePixelFormatView(LatteTextureViewMtl* skipView, MTL::PixelFormat requestedFormat)
 {
+	(void)requestedFormat;
 	if (!m_texture || (m_texture->usage() & MTL::TextureUsagePixelFormatView))
 		return;
-
-	const bool inRender = (m_mtlr->GetEncoderType() == MetalEncoderType::Render);
-	if (inRender)
-		g_diag_pfv_inpass_blocks.fetch_add(1, std::memory_order_relaxed);
-	g_diag_pfv_promotes.fetch_add(1, std::memory_order_relaxed);
-
-	size_t fboCount = 0;
-	for (auto* v : views)
-		fboCount += v->list_associatedFbo.size();
-
-	log_write("[diag] pfv_promote fmt=0x%04x mtl=%u->%u dim=%d %ux%ux%u rt=%d views=%zu fbos=%zu inRender=%d",
-	          (uint32)format, (uint32)m_texture->pixelFormat(), (uint32)requestedFormat, (int)dim,
-	          (uint32)m_texture->width(), (uint32)m_texture->height(), (uint32)m_texture->depth(),
-	          (int)FormatIsRenderable(format), views.size(), fboCount, (int)inRender);
 
 	m_mtlr->FlushPendingClear(this);
 

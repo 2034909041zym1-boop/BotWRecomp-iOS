@@ -36,21 +36,13 @@ extern "C" void botw_wait_while_background();
 extern "C" void botw_record_gpu_time_us(uint64_t us);
 extern "C" void botw_record_frame_gen_present();
 extern float g_render_scale;
+extern int g_target_fps;
 extern std::atomic<int> g_metalfx_mode;
 extern std::atomic<int> g_clear_fog;
-extern std::atomic<int> g_opt_inpass_copy;
-extern std::atomic<int> g_opt_defer_clear;
-extern std::atomic<int> g_opt_inline_bytes;
 std::atomic<uint32_t> g_last_render_passes{0};
 std::atomic<uint32_t> g_last_clears{0};
 std::atomic<uint32_t> g_last_cmd_bufs{0};
-std::atomic<uint32_t> g_diag_inpass_copies{0};
-std::atomic<uint32_t> g_diag_blit_fallbacks{0};
-std::atomic<uint32_t> g_diag_clear_merged{0};
-std::atomic<uint32_t> g_diag_clear_flushed{0};
-std::atomic<uint32_t> g_diag_inline_bytes{0};
-std::atomic<uint32_t> g_diag_pfv_promotes{0};
-std::atomic<uint32_t> g_diag_pfv_inpass_blocks{0};
+std::atomic<float> g_fg_target_delay_ms{0.0f};
 
 namespace {
 struct ScopedAutoreleasePool
@@ -458,11 +450,6 @@ void MetalRenderer::SwapBuffers(bool swapTV, bool swapDRC)
     g_last_render_passes.store(m_performanceMonitor.m_renderPasses, std::memory_order_relaxed);
     g_last_clears.store(m_performanceMonitor.m_clears, std::memory_order_relaxed);
     g_last_cmd_bufs.store(m_performanceMonitor.m_commandBuffers, std::memory_order_relaxed);
-    g_diag_inpass_copies.store(m_performanceMonitor.m_inpassCopies, std::memory_order_relaxed);
-    g_diag_blit_fallbacks.store(m_performanceMonitor.m_blitCopyFallbacks, std::memory_order_relaxed);
-    g_diag_clear_merged.store(m_performanceMonitor.m_clearsMerged, std::memory_order_relaxed);
-    g_diag_clear_flushed.store(m_performanceMonitor.m_clearsFlushed, std::memory_order_relaxed);
-    g_diag_inline_bytes.store(m_performanceMonitor.m_inlineBytesCalls, std::memory_order_relaxed);
     m_performanceMonitor.ResetPerFrameData();
 
     // GPU capture
@@ -552,13 +539,13 @@ void MetalRenderer::HandleScreenshotRequest(LatteTextureView* texView, bool padV
 bool MetalRenderer::FrameGenPrepare(LatteTextureView* texView, bool padView)
 {
     m_fgInterpolatedThisFrame = false;
+    const int targetFps = std::clamp(g_target_fps, 30, 60);
     if (padView || !texView || botw_is_background() || menu::is_open())
     {
         if (m_frameGen) m_frameGen->ResetHistory();
         m_fgLastNs = 0;
-        m_fgSmoothDt = 0.017;
+        m_fgSmoothDt = 1.0 / (double)targetFps;
         m_fgActive = false;
-        m_fgBudget = 0.0;
         return false;
     }
 
@@ -588,7 +575,7 @@ bool MetalRenderer::FrameGenPrepare(LatteTextureView* texView, bool padView)
     else
     {
         m_fgActive = false;
-        m_fgSmoothDt = 0.017;
+        m_fgSmoothDt = 1.0 / (double)targetFps;
     }
 
     if (!m_frameGen)
@@ -601,13 +588,27 @@ bool MetalRenderer::FrameGenPrepare(LatteTextureView* texView, bool padView)
         return false;
 
     m_fgInterpolatedThisFrame = true;
-    // Stay strictly below one 120Hz ProMotion vsync (8.33ms) so presentDrawableAfterMinimumDuration
-    // never holds the interpolated drawable for 2 ticks (16.67ms) and traps native FPS at 36fps;
-    // drop to 0ms when GPU frame time is slow so 3-drawable CAMetalLayer never starves.
-    if (m_fgSmoothDt > 0.031)
-        m_fgDelaySec = 0.0;
+    // Choose discrete ProMotion-safe minimum display durations for BOTH drawables so Interp is never
+    // overwritten on the same refresh, while the rounded swapchain floor never exceeds 1/targetFps:
+    //  - 30 FPS (33.33ms): 14.5ms + 14.5ms -> exact 16.67ms + 16.67ms on both 60Hz (1+1) & 120Hz (2+2)
+    //  - 40 FPS (25.00ms): 10.5ms + 7.0ms  -> exact 12.50ms + 12.50ms on 80Hz (1+1), or 16.67ms + 8.33ms on 120Hz (2+1)
+    //  - 45/60 FPS:         6.5ms + 6.5ms  -> 8.33ms + 8.33ms floor on 120Hz (never throttles native FPS)
+    if (targetFps <= 30)
+    {
+        m_fgDelayInterpSec = 0.0145;
+        m_fgDelayRealSec = 0.0145;
+    }
+    else if (targetFps <= 40)
+    {
+        m_fgDelayInterpSec = 0.0105;
+        m_fgDelayRealSec = 0.0070;
+    }
     else
-        m_fgDelaySec = std::clamp(m_fgSmoothDt * 0.25, 0.004, 0.0065);
+    {
+        m_fgDelayInterpSec = 0.0065;
+        m_fgDelayRealSec = 0.0065;
+    }
+    g_fg_target_delay_ms.store((float)(m_fgDelayRealSec * 1000.0), std::memory_order_relaxed);
     return true;
 }
 
@@ -630,7 +631,7 @@ void MetalRenderer::FrameGenPresentInterpolated(bool mainWindow)
     }
     if (!AcquireDrawable(mainWindow))
         return;
-    GetLayer(mainWindow).PresentDrawable(GetCommandBuffer());
+    GetLayer(mainWindow).PresentDrawableDelayed(GetCommandBuffer(), m_fgDelayInterpSec, true, true);
     CommitCommandBuffer();
     botw_record_frame_gen_present();
 }
@@ -1135,11 +1136,10 @@ void MetalRenderer::texture_clearColorSlice(LatteTexture* hostTexture, sint32 sl
     }
 
     auto* texMtl = static_cast<LatteTextureMtl*>(hostTexture);
-    if (g_opt_defer_clear.load(std::memory_order_relaxed) == 0 || hostTexture->dim == Latte::E_DIM::DIM_3D)
+    if (hostTexture->dim == Latte::E_DIM::DIM_3D)
     {
         FlushPendingClear(texMtl);
         ClearColorTextureInternal(texMtl->GetTexture(), sliceIndex, mipIndex, r, g, b, a);
-        m_performanceMonitor.m_clearsFlushed++;
         return;
     }
 
@@ -1208,11 +1208,10 @@ void MetalRenderer::texture_clearDepthSlice(LatteTexture* hostTexture, uint32 sl
     }
 
     auto* texMtl = static_cast<LatteTextureMtl*>(hostTexture);
-    if (g_opt_defer_clear.load(std::memory_order_relaxed) == 0 || hostTexture->dim == Latte::E_DIM::DIM_3D)
+    if (hostTexture->dim == Latte::E_DIM::DIM_3D)
     {
         FlushPendingClear(texMtl);
         ExecuteDepthClearInternal(texMtl->GetTexture(), sliceIndex, mipIndex, clearDepth, clearStencil, depthValue, stencilValue);
-        m_performanceMonitor.m_clearsFlushed++;
         return;
     }
 
@@ -1285,7 +1284,6 @@ void MetalRenderer::FlushPendingClear(LatteTextureMtl* tex)
         ExecuteDepthClearInternal(tex->GetTexture(), (uint32)pc.slice, pc.mip, pc.clearDepth, pc.clearStencil, pc.depth, pc.stencil);
     else
         ClearColorTextureInternal(tex->GetTexture(), pc.slice, pc.mip, pc.r, pc.g, pc.b, pc.a);
-    m_performanceMonitor.m_clearsFlushed++;
 }
 
 void MetalRenderer::FlushAllPendingClears()
@@ -1739,12 +1737,7 @@ void MetalRenderer::draw_execute(uint32 baseVertex, uint32 baseInstance, uint32 
 	// Render pass
 	EnsureBoundTextureViewsReady(vertexShader, geometryShader, pixelShader);
 	if (!m_pendingClearTextures.empty())
-	{
-		if (g_opt_defer_clear.load(std::memory_order_relaxed) == 0)
-			FlushAllPendingClears();
-		else
-			FlushPendingClearsForBoundTextures(vertexShader, geometryShader, pixelShader);
-	}
+		FlushPendingClearsForBoundTextures(vertexShader, geometryShader, pixelShader);
 	auto renderCommandEncoder = GetRenderCommandEncoder();
 
     // Render pipeline state
@@ -2427,7 +2420,6 @@ MTL::RenderCommandEncoder* MetalRenderer::GetRenderCommandEncoder(bool forceRecr
                 ca->setClearColor(MTL::ClearColor(pc.r, pc.g, pc.b, pc.a));
                 OnTextureDestroyed(baseTex);
                 m_performanceMonitor.m_clears++;
-                m_performanceMonitor.m_clearsMerged++;
             }
             else
             {
@@ -2465,7 +2457,6 @@ MTL::RenderCommandEncoder* MetalRenderer::GetRenderCommandEncoder(bool forceRecr
                 }
                 OnTextureDestroyed(baseTex);
                 m_performanceMonitor.m_clears++;
-                m_performanceMonitor.m_clearsMerged++;
             }
             else
             {
@@ -2914,10 +2905,9 @@ void MetalRenderer::BindStageResources(MTL::RenderCommandEncoder* renderCommandE
 		}
 
 		size_t size = shader->uniform.uniformRangeSize;
-		if (size <= 4096 && g_opt_inline_bytes.load(std::memory_order_relaxed) != 0)
+		if (size <= 4096)
 		{
 			SetBytes(renderCommandEncoder, mtlShaderType, supportBufferData, size, shader->resourceMapping.uniformVarsBufferBindingPoint);
-			m_performanceMonitor.m_inlineBytesCalls++;
 		}
 		else
 		{
@@ -2980,62 +2970,6 @@ void MetalRenderer::CopyBufferToBuffer(MTL::Buffer* src, uint32 srcOffset, MTL::
     if (size == 0)
         return;
 
-    constexpr uint32 MAX_INPASS_COPY_SIZE = 256u * 1024u;
-    const bool overlaps = (src == dst) && (dstOffset < srcOffset + size) && (srcOffset < dstOffset + size);
-    const bool queryActive = (m_occlusionQuery.m_currentIndex != INVALID_UINT32);
-    if (g_opt_inpass_copy.load(std::memory_order_relaxed) != 0 &&
-        !overlaps && !queryActive &&
-        m_isAppleGPU && m_encoderType == MetalEncoderType::Render &&
-        m_copyBufferToBufferPipeline && m_copyBufferToBufferPipeline->GetRenderPipelineState() &&
-        m_copyBufferToBuffer16Pipeline && m_copyBufferToBuffer16Pipeline->GetRenderPipelineState() &&
-        size <= MAX_INPASS_COPY_SIZE)
-    {
-        auto renderCommandEncoder = static_cast<MTL::RenderCommandEncoder*>(m_commandEncoder);
-
-        MTL::Resource* preBarriers[2] = { src, dst };
-        uint32 preCount = (src == dst) ? 1u : 2u;
-        renderCommandEncoder->memoryBarrier(preBarriers, preCount, after | ALL_MTL_RENDER_STAGES, MTL::RenderStageVertex);
-
-        auto emitCopy = [&](MetalVoidVertexPipeline* pipe, uint32 sOff, uint32 dOff, uint32 count) {
-            MTL::RenderPipelineState* pso = pipe->GetRenderPipelineState();
-            if (m_state.m_encoderState.m_renderPipelineState != pso)
-            {
-                renderCommandEncoder->setRenderPipelineState(pso);
-                m_state.m_encoderState.m_renderPipelineState = pso;
-            }
-            SetBuffer(renderCommandEncoder, METAL_SHADER_TYPE_VERTEX, src, sOff, GET_HELPER_BUFFER_BINDING(0));
-            SetBuffer(renderCommandEncoder, METAL_SHADER_TYPE_VERTEX, dst, dOff, GET_HELPER_BUFFER_BINDING(1));
-            renderCommandEncoder->drawPrimitives(MTL::PrimitiveTypePoint, NS::UInteger(0), NS::UInteger(count));
-        };
-
-        const MetalBufferCopyPlan plan = BuildMetalBufferCopyPlan(srcOffset, dstOffset, size);
-        uint32 curSrc = srcOffset;
-        uint32 curDst = dstOffset;
-        if (plan.headBytes > 0)
-        {
-            emitCopy(m_copyBufferToBufferPipeline, curSrc, curDst, plan.headBytes);
-            curSrc += plan.headBytes;
-            curDst += plan.headBytes;
-        }
-        if (plan.aligned16Count > 0)
-        {
-            emitCopy(m_copyBufferToBuffer16Pipeline, curSrc, curDst, plan.aligned16Count);
-            const uint32 alignedBytes = plan.aligned16Count * 16u;
-            curSrc += alignedBytes;
-            curDst += alignedBytes;
-        }
-        if (plan.tailBytes > 0)
-        {
-            emitCopy(m_copyBufferToBufferPipeline, curSrc, curDst, plan.tailBytes);
-        }
-
-        MTL::Resource* postBarriers[1] = { dst };
-        renderCommandEncoder->memoryBarrier(postBarriers, 1, MTL::RenderStageVertex, before);
-        m_performanceMonitor.m_inpassCopies++;
-        return;
-    }
-
-    m_performanceMonitor.m_blitCopyFallbacks++;
     auto blitCommandEncoder = GetBlitCommandEncoder();
     blitCommandEncoder->copyFromBuffer(src, srcOffset, dst, dstOffset, size);
 }
@@ -3054,7 +2988,7 @@ void MetalRenderer::SwapBuffer(bool mainWindow)
     auto commandBuffer = GetCommandBuffer();
     if (mainWindow && m_fgInterpolatedThisFrame)
     {
-        GetLayer(mainWindow).PresentDrawableDelayed(commandBuffer, m_fgDelaySec);
+        GetLayer(mainWindow).PresentDrawableDelayed(commandBuffer, m_fgDelayRealSec, true, false);
         m_fgInterpolatedThisFrame = false;
     }
     else

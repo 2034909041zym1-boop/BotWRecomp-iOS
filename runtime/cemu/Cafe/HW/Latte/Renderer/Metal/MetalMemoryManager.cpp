@@ -2,10 +2,6 @@
 #include "Cafe/HW/Latte/Renderer/Metal/MetalMemoryManager.h"
 #include "Cafe/HW/Latte/Renderer/Metal/MetalVoidVertexPipeline.h"
 
-#include <atomic>
-
-extern std::atomic<int> g_opt_inpass_copy;
-
 #include "CafeSystem.h"
 #include "Cemu/Logging/CemuLogging.h"
 #include "Common/precompiled.h"
@@ -107,14 +103,13 @@ void MetalMemoryManager::UploadToBufferCache(const void* data, size_t offset, si
         if (size == 0)
             return;
 
-        const size_t phase = (g_opt_inpass_copy.load(std::memory_order_relaxed) != 0 &&
-                              m_mtlr->IsAppleGPU() &&
-                              m_mtlr->GetEncoderType() == MetalEncoderType::Render) ? (offset & 15) : 0;
-        auto allocation = m_stagingAllocator.AllocateBufferMemory(size + phase, 16);
-        memcpy(allocation.memPtr + phase, data, size);
+        auto blitCommandEncoder = m_mtlr->GetBlitCommandEncoder();
+
+        auto allocation = m_stagingAllocator.AllocateBufferMemory(size, 1);
+        memcpy(allocation.memPtr, data, size);
         m_stagingAllocator.FlushReservation(allocation);
 
-        m_mtlr->CopyBufferToBuffer(allocation.mtlBuffer, allocation.bufferOffset + phase, m_bufferCache, offset, size, ALL_MTL_RENDER_STAGES, ALL_MTL_RENDER_STAGES);
+        blitCommandEncoder->copyFromBuffer(allocation.mtlBuffer, allocation.bufferOffset, m_bufferCache, offset, size);
     }
     else
     {

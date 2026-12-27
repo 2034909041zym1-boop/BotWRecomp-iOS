@@ -13,7 +13,7 @@ public:
     MetalFrameGen& operator=(const MetalFrameGen&) = delete;
 
     // Captures srcTex into history and (if a previous frame exists and generate==true)
-    // runs optical flow + interpolation into the output texture.
+    // runs 4-level hierarchical optical flow + sub-pixel interpolation into the output texture.
     // Returns true if an interpolated frame was generated and GetInterpTexture() is ready.
     bool Process(MTL::CommandBuffer* cmdBuf, MTL::Texture* srcTex, bool generate);
 
@@ -31,8 +31,9 @@ private:
     MTL::ComputePipelineState* m_psoCopy = nullptr;
     MTL::ComputePipelineState* m_psoLuma1 = nullptr;
     MTL::ComputePipelineState* m_psoLumaDown = nullptr;
-    MTL::ComputePipelineState* m_psoFlowCoarse = nullptr;
-    MTL::ComputePipelineState* m_psoFlowRefine = nullptr;
+    MTL::ComputePipelineState* m_psoFlowL4 = nullptr;
+    MTL::ComputePipelineState* m_psoFlowRefineL3 = nullptr;
+    MTL::ComputePipelineState* m_psoFlowRefineL2 = nullptr;
     MTL::ComputePipelineState* m_psoFlowSmooth = nullptr;
     MTL::ComputePipelineState* m_psoInterpolate = nullptr;
     MTL::SamplerState* m_linearSampler = nullptr;
@@ -43,14 +44,16 @@ private:
     bool m_hasPrev = false;
     bool m_initFailed = false;
 
-    // Ping-pong frame history (0 and 1), plus interpolated output
+    // Ping-pong frame history (0 and 1), 4-level luma pyramid (1/2, 1/4, 1/8, 1/16)
     MTL::Texture* m_frameTex[2] = {nullptr, nullptr};
     MTL::Texture* m_frameView[2] = {nullptr, nullptr};  // sRGB view if m_isSRGB, else nullptr
     MTL::Texture* m_luma1[2] = {nullptr, nullptr};
     MTL::Texture* m_luma2[2] = {nullptr, nullptr};
     MTL::Texture* m_luma3[2] = {nullptr, nullptr};
+    MTL::Texture* m_luma4[2] = {nullptr, nullptr};
     int m_currIdx = 0;
 
+    MTL::Texture* m_flow4 = nullptr;
     MTL::Texture* m_flow3 = nullptr;
     MTL::Texture* m_flow2 = nullptr;
     MTL::Texture* m_flowSmooth = nullptr;

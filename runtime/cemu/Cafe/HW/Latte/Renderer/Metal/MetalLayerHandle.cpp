@@ -73,6 +73,10 @@ bool MetalLayerHandle::AcquireDrawable()
     return true;
 }
 
+#if TARGET_OS_IOS
+extern "C" void botw_ios_track_presented(void* mtlDrawable, int isInterp);
+#endif
+
 void MetalLayerHandle::PresentDrawable(MTL::CommandBuffer* commandBuffer)
 {
     if (m_drawable)
@@ -83,11 +87,18 @@ void MetalLayerHandle::PresentDrawable(MTL::CommandBuffer* commandBuffer)
     }
 }
 
-void MetalLayerHandle::PresentDrawableDelayed(MTL::CommandBuffer* commandBuffer, double delaySec)
+void MetalLayerHandle::PresentDrawableDelayed(MTL::CommandBuffer* commandBuffer, double delaySec, bool trackFg, bool isInterp)
 {
     if (m_drawable)
     {
-        commandBuffer->presentDrawableAfterMinimumDuration(m_drawable, delaySec);
+#if TARGET_OS_IOS
+        if (trackFg)
+            botw_ios_track_presented((void*)m_drawable, isInterp ? 1 : 0);
+#endif
+        if (delaySec > 0.0005)
+            commandBuffer->presentDrawableAfterMinimumDuration(m_drawable, delaySec);
+        else
+            commandBuffer->presentDrawable(m_drawable);
         m_drawable->release();
         m_drawable = nullptr;
     }

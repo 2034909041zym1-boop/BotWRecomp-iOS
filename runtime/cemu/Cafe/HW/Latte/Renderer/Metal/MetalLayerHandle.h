@@ -23,7 +23,7 @@ public:
 
     void PresentDrawable(MTL::CommandBuffer* commandBuffer);
 
-    void PresentDrawableDelayed(MTL::CommandBuffer* commandBuffer, double delaySec);
+    void PresentDrawableDelayed(MTL::CommandBuffer* commandBuffer, double delaySec, bool trackFg = false, bool isInterp = false);
 
     void ReleaseDrawable();
 
