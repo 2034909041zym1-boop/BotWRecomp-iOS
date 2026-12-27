@@ -10,7 +10,7 @@
 #include <arm_neon.h>
 #endif
 
-struct
+struct LatteIndexCacheState
 {
 	static constexpr size_t kSets = 64;
 	static constexpr size_t kWays = 4;
