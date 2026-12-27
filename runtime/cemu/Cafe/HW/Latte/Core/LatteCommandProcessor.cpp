@@ -969,6 +969,7 @@ LatteCMDPtr LatteCP_itHLESwapScanBuffer(LatteCMDPtr cmd, uint32 nWords)
 	cemu_assert_debug(nWords == 1);
 	MPTR reserved1 = LatteReadCMD(); // reserved
 	LatteRenderTarget_itHLESwapScanBuffer();
+	LatteIndices_invalidateAll();
 	return cmd;
 }
 

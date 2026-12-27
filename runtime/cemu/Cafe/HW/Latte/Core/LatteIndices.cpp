@@ -12,14 +12,14 @@
 
 struct LatteIndexCacheState
 {
-	static constexpr size_t kSets = 64;
-	static constexpr size_t kWays = 4;
-	static constexpr size_t kTotalEntries = kSets * kWays;
+	static constexpr size_t kTotalEntries = 8;
 
 	struct CacheEntry
 	{
 		// input data
+		bool valid;
 		const void* lastPtr;
+		uint32 inputByteSize;
 		uint32 lastCount;
 		LattePrimitiveMode lastPrimitiveMode;
 		LatteIndexType lastIndexType;
@@ -32,24 +32,33 @@ struct LatteIndexCacheState
 	};
 	std::array<CacheEntry, kTotalEntries> entry;
 	uint64 currentUsageCounter{0};
-
-	static size_t SetBase(const void* ptr)
-	{
-		uintptr_t v = reinterpret_cast<uintptr_t>(ptr);
-		size_t setIdx = ((v >> 4) ^ (v >> 11) ^ (v >> 18)) & (kSets - 1);
-		return setIdx * kWays;
-	}
 }LatteIndexCache{};
+
+static uint32 LatteIndices_calculateInputByteSize(LatteIndexType indexType, uint32 count)
+{
+	if (indexType == LatteIndexType::U16_BE || indexType == LatteIndexType::U16_LE)
+		return count * sizeof(uint16);
+	if (indexType == LatteIndexType::U32_BE || indexType == LatteIndexType::U32_LE)
+		return count * sizeof(uint32);
+	return 0;
+}
 
 void LatteIndices_invalidate(const void* memPtr, uint32 size)
 {
+	const uintptr_t invStart = reinterpret_cast<uintptr_t>(memPtr);
+	const uintptr_t invEnd = invStart + size;
 	for(auto& entry : LatteIndexCache.entry)
 	{
-		if (entry.lastPtr >= memPtr && (entry.lastPtr < ((uint8*)memPtr + size)) )
+		if (!entry.valid || entry.lastPtr == nullptr)
+			continue;
+		const uintptr_t entryStart = reinterpret_cast<uintptr_t>(entry.lastPtr);
+		const uintptr_t entryEnd = entryStart + std::max<uint32>(entry.inputByteSize, 1u);
+		if (entryStart < invEnd && entryEnd > invStart)
 		{
-			if(entry.lastPtr != nullptr)
-				g_renderer->indexData_releaseIndexMemory(entry.indexAllocation);
+			g_renderer->indexData_releaseIndexMemory(entry.indexAllocation);
+			entry.valid = false;
 			entry.lastPtr = nullptr;
+			entry.inputByteSize = 0;
 			entry.lastCount = 0;
 		}
 	}
@@ -59,9 +68,11 @@ void LatteIndices_invalidateAll()
 {
 	for(auto& entry : LatteIndexCache.entry)
 	{
-		if (entry.lastPtr != nullptr)
+		if (entry.valid)
 			g_renderer->indexData_releaseIndexMemory(entry.indexAllocation);
+		entry.valid = false;
 		entry.lastPtr = nullptr;
+		entry.inputByteSize = 0;
 		entry.lastCount = 0;
 	}
 }
@@ -664,19 +675,16 @@ void LatteIndices_decode(const void* indexData, LatteIndexType indexType, uint32
 	// [x] decode data directly into coherent memory buffer?
 	// [ ] better cache implementation, allow to cache across frames
 
-	// reuse from cache if data didn't change (4-way set-associative lookup across 256 slots)
-	const size_t setBase = LatteIndexCache.SetBase(indexData);
-	auto setBegin = LatteIndexCache.entry.begin() + setBase;
-	auto setEnd = setBegin + LatteIndexCache.kWays;
-	for (auto it = setBegin; it != setEnd; ++it)
+	// reuse from cache if data didn't change (8-slot LRU cache, invalidated on frame swap)
+	for (auto& entry : LatteIndexCache.entry)
 	{
-		if (it->lastPtr == indexData && it->lastCount == count && it->lastPrimitiveMode == primitiveMode && it->lastIndexType == indexType)
+		if (entry.valid && entry.lastPtr == indexData && entry.lastCount == count && entry.lastPrimitiveMode == primitiveMode && entry.lastIndexType == indexType)
 		{
-			indexMax = it->indexMax;
-			renderIndexType = it->renderIndexType;
-			outputCount = it->outputCount;
-			indexAllocation = it->indexAllocation;
-			it->lastUsed = LatteIndices_GetNextUsageIndex();
+			indexMax = entry.indexMax;
+			renderIndexType = entry.renderIndexType;
+			outputCount = entry.outputCount;
+			indexAllocation = entry.indexAllocation;
+			entry.lastUsed = LatteIndices_GetNextUsageIndex();
 			return;
 		}
 	}
@@ -858,18 +866,25 @@ void LatteIndices_decode(const void* indexData, LatteIndexType indexType, uint32
 	}
 	g_renderer->indexData_uploadIndexMemory(indexAllocation);
 	performanceMonitor.cycle[performanceMonitor.cycleIndex].indexDataUploaded += indexOutputSize;
-	// get least recently used cache entry within this 4-way set
-	auto lruEntry = setBegin;
-	for (auto it = setBegin + 1; it != setEnd; ++it)
+	// get least recently used (or first invalid) cache entry
+	auto lruEntry = LatteIndexCache.entry.begin();
+	for (auto it = LatteIndexCache.entry.begin(); it != LatteIndexCache.entry.end(); ++it)
 	{
+		if (!it->valid)
+		{
+			lruEntry = it;
+			break;
+		}
 		if (it->lastUsed < lruEntry->lastUsed)
 			lruEntry = it;
 	}
-	// invalidate previous allocation
-	if(lruEntry->lastPtr != nullptr)
+	// invalidate previous allocation (including AUTO indexType where lastPtr == nullptr)
+	if (lruEntry->valid)
 		g_renderer->indexData_releaseIndexMemory(lruEntry->indexAllocation);
 	// update cache
+	lruEntry->valid = true;
 	lruEntry->lastPtr = indexData;
+	lruEntry->inputByteSize = LatteIndices_calculateInputByteSize(indexType, count);
 	lruEntry->lastCount = count;
 	lruEntry->lastPrimitiveMode = primitiveMode;
 	lruEntry->lastIndexType = indexType;

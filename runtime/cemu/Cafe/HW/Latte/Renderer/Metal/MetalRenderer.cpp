@@ -2205,6 +2205,9 @@ void MetalRenderer::SetBuffer(MTL::RenderCommandEncoder* renderCommandEncoder, M
 
 void MetalRenderer::SetBytes(MTL::RenderCommandEncoder* renderCommandEncoder, MetalShaderType shaderType, const void* bytes, size_t length, uint32 index)
 {
+    if (!bytes || length == 0)
+        return;
+
     m_state.m_encoderState.m_buffers[shaderType][index] = {nullptr, 0};
 
     switch (shaderType)

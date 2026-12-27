@@ -88,20 +88,24 @@ FastMutexEntry* get_mutex(uint32_t m) {
     return e;
 }
 
-void mutex_lock(uint32_t m) {
+inline GuestThread* mutex_owner_token() {
     GuestThread* me = threads::current();
+    return me ? me : reinterpret_cast<GuestThread*>(uintptr_t(1));
+}
+
+void mutex_lock(uint32_t m) {
+    GuestThread* me = mutex_owner_token();
     FastMutexEntry* e = get_mutex(m);
 
     // Fast path 1: recursive lock by current owner (zero atomics!)
-    if (e->owner.load(std::memory_order_relaxed) == me && me != nullptr) {
+    if (e->owner.load(std::memory_order_relaxed) == me) {
         e->count++;
         return;
     }
 
     // Fast path 2: uncontended acquire (single LSE CAS, zero kernel lock)
     GuestThread* expected = nullptr;
-    if (me != nullptr &&
-        e->owner.compare_exchange_strong(expected, me, std::memory_order_acquire, std::memory_order_relaxed)) {
+    if (e->owner.compare_exchange_strong(expected, me, std::memory_order_acquire, std::memory_order_relaxed)) {
         e->count = 1;
         return;
     }
@@ -122,9 +126,9 @@ void mutex_lock(uint32_t m) {
 }
 
 bool mutex_trylock(uint32_t m) {
-    GuestThread* me = threads::current();
+    GuestThread* me = mutex_owner_token();
     FastMutexEntry* e = get_mutex(m);
-    if (e->owner.load(std::memory_order_relaxed) == me && me != nullptr) {
+    if (e->owner.load(std::memory_order_relaxed) == me) {
         e->count++;
         return true;
     }
@@ -137,10 +141,11 @@ bool mutex_trylock(uint32_t m) {
 }
 
 void mutex_unlock(uint32_t m) {
-    GuestThread* me = threads::current();
+    GuestThread* me = mutex_owner_token();
     FastMutexEntry* e = get_mutex(m);
     if (e->owner.load(std::memory_order_relaxed) != me) {
-        LOG("mutex %08x unlocked by a non-owner (%s)", m, me ? me->name.c_str() : "?");
+        GuestThread* cur = threads::current();
+        LOG("mutex %08x unlocked by a non-owner (%s)", m, cur ? cur->name.c_str() : "host");
         return;
     }
     if (--e->count > 0) return;
