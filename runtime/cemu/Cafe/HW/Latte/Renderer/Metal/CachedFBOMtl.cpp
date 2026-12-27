@@ -62,3 +62,26 @@ CachedFBOMtl::~CachedFBOMtl()
 {
 	m_renderPassDescriptor->release();
 }
+
+void CachedFBOMtl::RefreshAttachmentTextures()
+{
+	if (!m_renderPassDescriptor)
+		return;
+	for (int i = 0; i < 8; ++i)
+	{
+		auto textureView = static_cast<LatteTextureViewMtl*>(colorBuffer[i].texture);
+		if (!textureView)
+			continue;
+		m_renderPassDescriptor->colorAttachments()->object(i)->setTexture(textureView->GetRGBAView());
+	}
+	if (depthBuffer.texture)
+	{
+		auto textureView = static_cast<LatteTextureViewMtl*>(depthBuffer.texture);
+		MTL::Texture* tex = textureView->GetRGBAView();
+		m_renderPassDescriptor->depthAttachment()->setTexture(tex);
+		if (depthBuffer.hasStencil && GetMtlPixelFormatInfo(depthBuffer.texture->format, true).hasStencil)
+		{
+			m_renderPassDescriptor->stencilAttachment()->setTexture(tex);
+		}
+	}
+}

@@ -368,6 +368,8 @@ public:
     void OnTextureDestroyed(class LatteTextureMtl* tex);
     bool IsTextureInActiveRenderPass(const class LatteTextureMtl* tex) const;
     void FlushPendingClearsForBoundTextures(LatteDecompilerShader* vs, LatteDecompilerShader* gs, LatteDecompilerShader* ps);
+    void EnsureBoundTextureViewsReady(LatteDecompilerShader* vs, LatteDecompilerShader* gs, LatteDecompilerShader* ps);
+    void InvalidateBoundTextureCache();
 
     void CopyBufferToBuffer(MTL::Buffer* src, uint32 srcOffset, MTL::Buffer* dst, uint32 dstOffset, uint32 size, MTL::RenderStages after, MTL::RenderStages before);
 

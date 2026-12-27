@@ -24,6 +24,17 @@ void log_write(const char* fmt, ...);
 extern std::atomic<uint32_t> g_last_render_passes;
 extern std::atomic<uint32_t> g_last_clears;
 extern std::atomic<uint32_t> g_last_cmd_bufs;
+extern std::atomic<uint32_t> g_diag_inpass_copies;
+extern std::atomic<uint32_t> g_diag_blit_fallbacks;
+extern std::atomic<uint32_t> g_diag_clear_merged;
+extern std::atomic<uint32_t> g_diag_clear_flushed;
+extern std::atomic<uint32_t> g_diag_inline_bytes;
+extern std::atomic<uint32_t> g_diag_pfv_promotes;
+extern std::atomic<uint32_t> g_diag_pfv_inpass_blocks;
+extern std::atomic<int> g_opt_inpass_copy;
+extern std::atomic<int> g_opt_omit_pfv;
+extern std::atomic<int> g_opt_defer_clear;
+extern std::atomic<int> g_opt_inline_bytes;
 extern std::atomic<int> g_pause_on_menu;
 extern std::atomic<int> g_inf_amiibo;
 extern "C" void botw_menu_notify_pause_changed();
@@ -164,7 +175,7 @@ void LatteOverlay_updateStats(double fps, sint32 drawcalls, sint32 fastDrawcalls
         }
     }
     static int n = 0;
-    if (fps > 0 && (n++ % 3) == 0)
+    if (fps > 0 && (n++ % 3) == 0) {
         log_write("[gpu] %.1f fps, %d draws/frame (%d fast), passes=%u clears=%u cbuf=%u, gpu_hw=%.2fms/f (%.2fus/d), %s lp=%d; main thread waits: %s",
                   fps, drawcalls, fastDrawcalls,
                   g_last_render_passes.load(std::memory_order_relaxed),
@@ -173,6 +184,19 @@ void LatteOverlay_updateStats(double fps, sint32 drawcalls, sint32 fastDrawcalls
                   gpu_ms_f, us_per_draw,
                   botw_thermal_state_name(botw_thermal_state()), (int)botw_low_power_mode(),
                   threads::main_wait_report().c_str());
+        log_write("[diag] opt=%d%d%d%d inpass=%u blit=%u pfv=%u(inpass=%u) clrM=%u clrF=%u inline=%u",
+                  g_opt_inpass_copy.load(std::memory_order_relaxed),
+                  g_opt_omit_pfv.load(std::memory_order_relaxed),
+                  g_opt_defer_clear.load(std::memory_order_relaxed),
+                  g_opt_inline_bytes.load(std::memory_order_relaxed),
+                  g_diag_inpass_copies.load(std::memory_order_relaxed),
+                  g_diag_blit_fallbacks.load(std::memory_order_relaxed),
+                  g_diag_pfv_promotes.load(std::memory_order_relaxed),
+                  g_diag_pfv_inpass_blocks.load(std::memory_order_relaxed),
+                  g_diag_clear_merged.load(std::memory_order_relaxed),
+                  g_diag_clear_flushed.load(std::memory_order_relaxed),
+                  g_diag_inline_bytes.load(std::memory_order_relaxed));
+    }
 }
 
 void LatteOverlay_render(bool padView) {
@@ -602,6 +626,37 @@ void LatteOverlay_render(bool padView) {
                             // Settings rows (Graphics or Controls)
                             const float rh = 56.0f * ui;
                             for (int i = 0; i < total_rows; i++) {
+                                if (v.tab == menu::kTabGfx && i == 12) {
+                                    // Live diagnostic monitor banner right above the 4 Opt switches
+                                    ImGui::Dummy({1, 4.0f * ui});
+                                    ImGui::SetCursorPosX(pad);
+                                    ImVec2 dp = ImGui::GetCursorScreenPos();
+                                    const float dh = 46.0f * ui;
+                                    ImDrawList* ddl = ImGui::GetWindowDrawList();
+                                    ddl->AddRectFilled(dp, {dp.x + content_w, dp.y + dh}, IM_COL32(22, 34, 44, 235), 9.0f * ui);
+                                    ddl->AddRect(dp, {dp.x + content_w, dp.y + dh}, kColCyanDim, 9.0f * ui, 0, 1.1f * ui);
+                                    char dline1[160], dline2[160];
+                                    snprintf(dline1, sizeof(dline1),
+                                             "实时渲染监测  ·  Pass:%u  |  GPU:%.1fms (%.1f FPS)  |  PFV升格:%u (Pass内:%u)",
+                                             g_last_render_passes.load(std::memory_order_relaxed),
+                                             (double)g_gpu_ms_f.load(std::memory_order_relaxed),
+                                             (double)g_fps.load(std::memory_order_relaxed),
+                                             g_diag_pfv_promotes.load(std::memory_order_relaxed),
+                                             g_diag_pfv_inpass_blocks.load(std::memory_order_relaxed));
+                                    snprintf(dline2, sizeof(dline2),
+                                             "Pass内拷贝:%u/Blit:%u  |  Clear合并:%u/刷新:%u  |  内联Uniform:%u",
+                                             g_diag_inpass_copies.load(std::memory_order_relaxed),
+                                             g_diag_blit_fallbacks.load(std::memory_order_relaxed),
+                                             g_diag_clear_merged.load(std::memory_order_relaxed),
+                                             g_diag_clear_flushed.load(std::memory_order_relaxed),
+                                             g_diag_inline_bytes.load(std::memory_order_relaxed));
+                                    ImGui::SetWindowFontScale(font_scale * 0.80f);
+                                    ddl->AddText({dp.x + 12.0f * ui, dp.y + 6.0f * ui}, kColCyan, dline1);
+                                    ddl->AddText({dp.x + 12.0f * ui, dp.y + 25.0f * ui}, kColSubText, dline2);
+                                    ImGui::SetWindowFontScale(font_scale);
+                                    ImGui::SetCursorScreenPos({dp.x, dp.y + dh});
+                                    ImGui::Dummy({1, 6.0f * ui});
+                                }
                                 const auto& row = v.rows[i];
                                 ImGui::SetCursorPosX(pad);
                                 ImVec2 rp2 = ImGui::GetCursorScreenPos();
@@ -636,6 +691,13 @@ void LatteOverlay_render(bool padView) {
                                     ImGui::SetCursorScreenPos({rp2.x + content_w - sw - 12.0f * ui, rp2.y + (rh - 28.0f * ui) * 0.5f});
                                     int picked = draw_segmented("##seg", row.seg_count, row.seg_labels, row.seg_idx, sw, 28.0f * ui, ui);
                                     if (picked >= 0) menu::click(i, 100 + picked);
+                                } else if (row.kind == menu::Row::kAction) {
+                                    float aw = 108.0f * ui;
+                                    ImGui::SetCursorScreenPos({rp2.x + content_w - aw - 12.0f * ui, rp2.y + (rh - 30.0f * ui) * 0.5f});
+                                    if (draw_pill_btn("##act_gfx", row.value.c_str(), aw, 30.0f * ui,
+                                                      IM_COL32(60, 48, 22, 235), kColGold,
+                                                      IM_COL32(252, 226, 146, 255), ui))
+                                        menu::click(i, 0);
                                 } else {
                                     // Stepper: [-] value [+]
                                     float sw = 152.0f * ui;

@@ -26,12 +26,14 @@ public:
         return m_baseTexture;
     }
 
+    void RebuildViews();
+
 private:
 	class MetalRenderer* m_mtlr;
 
 	class LatteTextureMtl* m_baseTexture;
 
-	MTL::Texture* m_rgbaView;
+	MTL::Texture* m_rgbaView = nullptr;
 	struct {
 	    uint32 key;
 	    MTL::Texture* texture;

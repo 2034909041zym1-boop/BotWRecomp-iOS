@@ -10,6 +10,11 @@ public:
     uint32 m_manualVertexFetchDraws = 0;
     uint32 m_meshDraws = 0;
     uint32 m_triangleFans = 0;
+    uint32 m_inpassCopies = 0;
+    uint32 m_blitCopyFallbacks = 0;
+    uint32 m_clearsMerged = 0;
+    uint32 m_clearsFlushed = 0;
+    uint32 m_inlineBytesCalls = 0;
 
     MetalPerformanceMonitor() = default;
     ~MetalPerformanceMonitor() = default;
@@ -22,5 +27,10 @@ public:
         m_manualVertexFetchDraws = 0;
         m_meshDraws = 0;
         m_triangleFans = 0;
+        m_inpassCopies = 0;
+        m_blitCopyFallbacks = 0;
+        m_clearsMerged = 0;
+        m_clearsFlushed = 0;
+        m_inlineBytesCalls = 0;
     }
 };

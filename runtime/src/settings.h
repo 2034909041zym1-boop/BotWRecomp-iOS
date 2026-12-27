@@ -50,6 +50,11 @@ struct Settings {
     int pause_on_menu = 1;  // 1 = pause game simulation & audio when overlay menu opens
     int inf_amiibo = 1;     // 1 = bypass daily Amiibo limit
     int amiibo_index = 0;   // selected virtual Amiibo preset (0..13)
+    // Metal Batch 1 optimization diagnostic switches (1 = on, 0 = off)
+    int opt_inpass_copy = 1;
+    int opt_omit_pfv = 1;
+    int opt_defer_clear = 1;
+    int opt_inline_bytes = 1;
 };
 
 namespace settings {

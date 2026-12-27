@@ -62,7 +62,8 @@ LatteTextureViewMtl::LatteTextureViewMtl(MetalRenderer* mtlRenderer, LatteTextur
 
 LatteTextureViewMtl::~LatteTextureViewMtl()
 {
-    m_rgbaView->release();
+    if (m_rgbaView)
+        m_rgbaView->release();
 	for (sint32 i = 0; i < std::size(m_viewCache); i++)
     {
         if (m_viewCache[i].key != INVALID_SWIZZLE)
@@ -73,6 +74,29 @@ LatteTextureViewMtl::~LatteTextureViewMtl()
     {
         texture->release();
     }
+}
+
+void LatteTextureViewMtl::RebuildViews()
+{
+    if (m_rgbaView)
+    {
+        m_rgbaView->release();
+        m_rgbaView = nullptr;
+    }
+    for (sint32 i = 0; i < std::size(m_viewCache); i++)
+    {
+        if (m_viewCache[i].key != INVALID_SWIZZLE)
+        {
+            m_viewCache[i].texture->release();
+            m_viewCache[i] = {INVALID_SWIZZLE, nullptr};
+        }
+    }
+    for (auto& [key, texture] : m_fallbackViewCache)
+    {
+        texture->release();
+    }
+    m_fallbackViewCache.clear();
+    m_rgbaView = CreateSwizzledView(RGBA_SWIZZLE);
 }
 
 MTL::Texture* LatteTextureViewMtl::GetSwizzledView(uint32 gpuSamplerSwizzle)
@@ -126,6 +150,8 @@ static bool IsSameOrSRGBFormatPair(MTL::PixelFormat a, MTL::PixelFormat b)
     auto canonical = [](MTL::PixelFormat f) -> MTL::PixelFormat {
         switch (f)
         {
+        case MTL::PixelFormatR8Unorm_sRGB:    return MTL::PixelFormatR8Unorm;
+        case MTL::PixelFormatRG8Unorm_sRGB:   return MTL::PixelFormatRG8Unorm;
         case MTL::PixelFormatRGBA8Unorm_sRGB: return MTL::PixelFormatRGBA8Unorm;
         case MTL::PixelFormatBGRA8Unorm_sRGB: return MTL::PixelFormatBGRA8Unorm;
         case MTL::PixelFormatBC1_RGBA_sRGB:   return MTL::PixelFormatBC1_RGBA;
@@ -224,7 +250,7 @@ MTL::Texture* LatteTextureViewMtl::CreateSwizzledView(uint32 gpuSamplerSwizzle)
     if (!IsSameOrSRGBFormatPair(baseTex->pixelFormat(), pixelFormat) &&
         !(baseTex->usage() & MTL::TextureUsagePixelFormatView))
     {
-        m_baseTexture->EnablePixelFormatView();
+        m_baseTexture->EnablePixelFormatView(m_rgbaView == nullptr ? this : nullptr, pixelFormat);
         baseTex = m_baseTexture->GetTexture();
     }
 

@@ -17,6 +17,8 @@ public:
 	    return m_renderPassDescriptor;
 	}
 
+	void RefreshAttachmentTextures();
+
 private:
     MTL::RenderPassDescriptor* m_renderPassDescriptor = nullptr;
 };

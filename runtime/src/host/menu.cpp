@@ -14,6 +14,16 @@
 #include "soft_keyboard.h"
 
 extern "C" void botw_menu_notify_pause_changed();
+extern void log_write(const char* fmt, ...);
+extern std::atomic<uint32_t> g_last_render_passes;
+extern std::atomic<uint32_t> g_last_clears;
+extern std::atomic<uint32_t> g_diag_inpass_copies;
+extern std::atomic<uint32_t> g_diag_blit_fallbacks;
+extern std::atomic<uint32_t> g_diag_clear_merged;
+extern std::atomic<uint32_t> g_diag_clear_flushed;
+extern std::atomic<uint32_t> g_diag_inline_bytes;
+extern std::atomic<uint32_t> g_diag_pfv_promotes;
+extern std::atomic<uint32_t> g_diag_pfv_inpass_blocks;
 
 namespace menu {
 namespace {
@@ -102,6 +112,12 @@ std::vector<Row> build_rows_for_tab(int tab, const Settings& s) {
         const char* hud_names[] = {"关闭", "简略", "详细"};
         r.push_back({"显示性能 HUD", hud_names[std::clamp(s.show_fps, 0, 2)], "角落显示 FPS、渲染分辨率与温控", Row::kSegmented,
                      s.show_fps != 0, false, std::clamp(s.show_fps, 0, 2), 3, {"关闭", "简略", "详细"}});
+
+        r.push_back({"诊断: Pass内缓冲拷贝 (Opt1)", yn(s.opt_inpass_copy), "实时生效 · 排查画面/雾气闪烁时可先关此项对比", Row::kToggle, s.opt_inpass_copy != 0, false, 0, 0, {}});
+        r.push_back({"诊断: 纹理无损压缩去PFV (Opt2)", yn(s.opt_omit_pfv), "新纹理生效 · 排查跨格式纹理/雾气异常（重进游戏全量生效）", Row::kToggle, s.opt_omit_pfv != 0, true, 0, 0, {}});
+        r.push_back({"诊断: 延迟Clear合并 (Opt3)", yn(s.opt_defer_clear), "实时生效 · 排查残影/全屏闪烁/怪雾时可关此项对比", Row::kToggle, s.opt_defer_clear != 0, false, 0, 0, {}});
+        r.push_back({"诊断: 小Uniform内联 (Opt4)", yn(s.opt_inline_bytes), "实时生效 · <=4KB 常量走 setBytes 减少缓冲分配", Row::kToggle, s.opt_inline_bytes != 0, false, 0, 0, {}});
+        r.push_back({"记录诊断快照到日志", "打点记录", "遇到闪烁/怪雾时点此将当前开关与GPU计数写入日志", Row::kAction, false, false, 0, 0, {}});
     } else if (tab == kTabControls) {
         r.push_back({"开菜单暂停游戏", yn(s.pause_on_menu), "打开控制台时冻结角色与音效", Row::kToggle, s.pause_on_menu != 0, false, 0, 0, {}});
 
@@ -155,7 +171,7 @@ std::vector<Row> build_rows_for_tab(int tab, const Settings& s) {
 }
 
 int item_count_for_tab(int tab, int subtab) {
-    if (tab == kTabGfx) return 12;
+    if (tab == kTabGfx) return 17;
     if (tab == kTabControls) return 12;
     if (tab == kTabCheats) return 17;
     if (tab == kTabItems) return subtab == 6 ? 1 : cheats::item_count_in_category(subtab);
@@ -199,6 +215,40 @@ void apply_row_edit(int tab, int index, int dir) {
         case 9: s.shadow_half = s.shadow_half ? 0 : 1; break;
         case 10: s.aniso_4x = s.aniso_4x ? 0 : 1; break;
         case 11: s.show_fps = (dir >= 100) ? std::clamp(dir - 100, 0, 2) : (s.show_fps + (dir == 0 ? 1 : dir) + 3) % 3; break;
+        case 12:
+            s.opt_inpass_copy = s.opt_inpass_copy ? 0 : 1;
+            log_write("[diag] toggle opt1(inpass_copy)=%d opt=%d%d%d%d", s.opt_inpass_copy, s.opt_inpass_copy, s.opt_omit_pfv, s.opt_defer_clear, s.opt_inline_bytes);
+            cheats::push_toast(s.opt_inpass_copy ? "Opt1 Pass内拷贝: 已开启" : "Opt1 Pass内拷贝: 已关闭(原版Blit)");
+            break;
+        case 13:
+            s.opt_omit_pfv = s.opt_omit_pfv ? 0 : 1;
+            log_write("[diag] toggle opt2(omit_pfv)=%d opt=%d%d%d%d", s.opt_omit_pfv, s.opt_inpass_copy, s.opt_omit_pfv, s.opt_defer_clear, s.opt_inline_bytes);
+            cheats::push_toast(s.opt_omit_pfv ? "Opt2 无损压缩去PFV: 已开启(重进全量生效)" : "Opt2 无损压缩去PFV: 已关闭(重进全量生效)");
+            break;
+        case 14:
+            s.opt_defer_clear = s.opt_defer_clear ? 0 : 1;
+            log_write("[diag] toggle opt3(defer_clear)=%d opt=%d%d%d%d", s.opt_defer_clear, s.opt_inpass_copy, s.opt_omit_pfv, s.opt_defer_clear, s.opt_inline_bytes);
+            cheats::push_toast(s.opt_defer_clear ? "Opt3 延迟Clear合并: 已开启" : "Opt3 延迟Clear合并: 已关闭(立即Clear)");
+            break;
+        case 15:
+            s.opt_inline_bytes = s.opt_inline_bytes ? 0 : 1;
+            log_write("[diag] toggle opt4(inline_bytes)=%d opt=%d%d%d%d", s.opt_inline_bytes, s.opt_inpass_copy, s.opt_omit_pfv, s.opt_defer_clear, s.opt_inline_bytes);
+            cheats::push_toast(s.opt_inline_bytes ? "Opt4 小Uniform内联: 已开启" : "Opt4 小Uniform内联: 已关闭");
+            break;
+        case 16:
+            log_write("[diag-mark] opt=%d%d%d%d passes=%u clears=%u inpass=%u blit=%u pfv=%u(inpass=%u) clrM=%u clrF=%u inline=%u",
+                      s.opt_inpass_copy, s.opt_omit_pfv, s.opt_defer_clear, s.opt_inline_bytes,
+                      g_last_render_passes.load(std::memory_order_relaxed),
+                      g_last_clears.load(std::memory_order_relaxed),
+                      g_diag_inpass_copies.load(std::memory_order_relaxed),
+                      g_diag_blit_fallbacks.load(std::memory_order_relaxed),
+                      g_diag_pfv_promotes.load(std::memory_order_relaxed),
+                      g_diag_pfv_inpass_blocks.load(std::memory_order_relaxed),
+                      g_diag_clear_merged.load(std::memory_order_relaxed),
+                      g_diag_clear_flushed.load(std::memory_order_relaxed),
+                      g_diag_inline_bytes.load(std::memory_order_relaxed));
+            cheats::push_toast("已写入诊断快照到 runtime.log");
+            return;
         default: break;
         }
     } else if (tab == kTabControls) {

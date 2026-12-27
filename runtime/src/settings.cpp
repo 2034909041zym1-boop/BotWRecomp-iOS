@@ -33,6 +33,10 @@ std::atomic<int> g_clear_fog{0};
 std::atomic<int> g_pause_on_menu{1};
 std::atomic<int> g_inf_amiibo{1};
 std::atomic<int> g_amiibo_index{0};
+std::atomic<int> g_opt_inpass_copy{1};
+std::atomic<int> g_opt_omit_pfv{1};
+std::atomic<int> g_opt_defer_clear{1};
+std::atomic<int> g_opt_inline_bytes{1};
 
 namespace settings {
 namespace {
@@ -46,12 +50,14 @@ void save_locked() {
     if (!f) return;
     fprintf(f, "# BotWRecomp settings (also editable from the in-game menu: touchpad, L3+R3 or F1)\n");
     fprintf(f, "fps=%d\nscale=%g\ndisplay=%d\nfilter=%d\naa=%d\ngyro=%d\nrumble=%d\nlayout=%d\nshow_fps=%d\nvolume=%d\ntouch=%d\ntouch_hidden=%d\nstick_fixed=%d\nlook_sens=%g\nlook_accel=%d\ntouch_alpha=%d\nmacro_btns=%d\nframe_gen=%d\nshadow_half=%d\naniso_4x=%d\ngrass_lod=%d\nmetalfx=%d\n"
-               "inf_durability=%d\ninf_stamina=%d\ninf_hearts=%d\ninf_arrows=%d\ninf_champions=%d\nrain_climb=%d\nmaster_cycle=%d\nmove_speed=%d\nmoon_jump=%d\none_hit_kill=%d\ntime_scale=%d\nclear_fog=%d\npause_on_menu=%d\ninf_amiibo=%d\namiibo_index=%d\n",
+               "inf_durability=%d\ninf_stamina=%d\ninf_hearts=%d\ninf_arrows=%d\ninf_champions=%d\nrain_climb=%d\nmaster_cycle=%d\nmove_speed=%d\nmoon_jump=%d\none_hit_kill=%d\ntime_scale=%d\nclear_fog=%d\npause_on_menu=%d\ninf_amiibo=%d\namiibo_index=%d\n"
+               "opt_inpass_copy=%d\nopt_omit_pfv=%d\nopt_defer_clear=%d\nopt_inline_bytes=%d\n",
             g_s.fps,
             g_s.scale, g_s.display, g_s.filter, g_s.aa, g_s.gyro, g_s.rumble, g_s.layout, g_s.show_fps, g_s.volume, g_s.touch, g_s.touch_hidden,
             g_s.stick_fixed, g_s.look_sens, g_s.look_accel, g_s.touch_alpha, g_s.macro_btns, g_s.frame_gen, g_s.shadow_half, g_s.aniso_4x, g_s.grass_lod, g_s.metalfx,
             g_s.inf_durability, g_s.inf_stamina, g_s.inf_hearts, g_s.inf_arrows, g_s.inf_champions, g_s.rain_climb, g_s.master_cycle,
-            g_s.move_speed, g_s.moon_jump, g_s.one_hit_kill, g_s.time_scale, g_s.clear_fog, g_s.pause_on_menu, g_s.inf_amiibo, g_s.amiibo_index);
+            g_s.move_speed, g_s.moon_jump, g_s.one_hit_kill, g_s.time_scale, g_s.clear_fog, g_s.pause_on_menu, g_s.inf_amiibo, g_s.amiibo_index,
+            g_s.opt_inpass_copy, g_s.opt_omit_pfv, g_s.opt_defer_clear, g_s.opt_inline_bytes);
     fclose(f);
 }
 }  // namespace
@@ -97,6 +103,10 @@ void apply() {
     g_pause_on_menu.store(s.pause_on_menu, std::memory_order_relaxed);
     g_inf_amiibo.store(s.inf_amiibo, std::memory_order_relaxed);
     g_amiibo_index.store(s.amiibo_index, std::memory_order_relaxed);
+    g_opt_inpass_copy.store(s.opt_inpass_copy, std::memory_order_relaxed);
+    g_opt_omit_pfv.store(s.opt_omit_pfv, std::memory_order_relaxed);
+    g_opt_defer_clear.store(s.opt_defer_clear, std::memory_order_relaxed);
+    g_opt_inline_bytes.store(s.opt_inline_bytes, std::memory_order_relaxed);
 }
 
 void set(const Settings& s, bool save) {
@@ -159,6 +169,10 @@ void load(const std::string& path) {
                 else if (!strcmp(line, "pause_on_menu")) g_s.pause_on_menu = atoi(v) != 0 ? 1 : 0;
                 else if (!strcmp(line, "inf_amiibo")) g_s.inf_amiibo = atoi(v) != 0 ? 1 : 0;
                 else if (!strcmp(line, "amiibo_index")) g_s.amiibo_index = std::clamp(atoi(v), 0, 13);
+                else if (!strcmp(line, "opt_inpass_copy")) g_s.opt_inpass_copy = atoi(v) != 0 ? 1 : 0;
+                else if (!strcmp(line, "opt_omit_pfv")) g_s.opt_omit_pfv = atoi(v) != 0 ? 1 : 0;
+                else if (!strcmp(line, "opt_defer_clear")) g_s.opt_defer_clear = atoi(v) != 0 ? 1 : 0;
+                else if (!strcmp(line, "opt_inline_bytes")) g_s.opt_inline_bytes = atoi(v) != 0 ? 1 : 0;
             }
             fclose(f);
             LOG("settings: %s", path.c_str());

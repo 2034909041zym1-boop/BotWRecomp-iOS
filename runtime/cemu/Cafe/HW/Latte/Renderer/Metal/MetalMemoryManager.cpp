@@ -2,6 +2,10 @@
 #include "Cafe/HW/Latte/Renderer/Metal/MetalMemoryManager.h"
 #include "Cafe/HW/Latte/Renderer/Metal/MetalVoidVertexPipeline.h"
 
+#include <atomic>
+
+extern std::atomic<int> g_opt_inpass_copy;
+
 #include "CafeSystem.h"
 #include "Cemu/Logging/CemuLogging.h"
 #include "Common/precompiled.h"
@@ -103,7 +107,9 @@ void MetalMemoryManager::UploadToBufferCache(const void* data, size_t offset, si
         if (size == 0)
             return;
 
-        const size_t phase = (m_mtlr->IsAppleGPU() && m_mtlr->GetEncoderType() == MetalEncoderType::Render) ? (offset & 15) : 0;
+        const size_t phase = (g_opt_inpass_copy.load(std::memory_order_relaxed) != 0 &&
+                              m_mtlr->IsAppleGPU() &&
+                              m_mtlr->GetEncoderType() == MetalEncoderType::Render) ? (offset & 15) : 0;
         auto allocation = m_stagingAllocator.AllocateBufferMemory(size + phase, 16);
         memcpy(allocation.memPtr + phase, data, size);
         m_stagingAllocator.FlushReservation(allocation);

@@ -18,7 +18,7 @@ public:
 	}
 
 	void AllocateOnHost() override;
-	void EnablePixelFormatView();
+	void EnablePixelFormatView(class LatteTextureViewMtl* skipView = nullptr, MTL::PixelFormat requestedFormat = MTL::PixelFormatInvalid);
 
 	bool m_isAlternateFormat{}; // true if Metal pixel format does not 1:1 match Latte format
 
