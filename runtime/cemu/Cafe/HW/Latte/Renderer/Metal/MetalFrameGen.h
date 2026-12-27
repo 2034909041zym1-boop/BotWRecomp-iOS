@@ -32,6 +32,7 @@ private:
     MTL::ComputePipelineState* m_psoLuma1 = nullptr;
     MTL::ComputePipelineState* m_psoLumaDown = nullptr;
     MTL::ComputePipelineState* m_psoFlowL4 = nullptr;
+    MTL::ComputePipelineState* m_psoFlowMedian = nullptr;
     MTL::ComputePipelineState* m_psoFlowRefineL3 = nullptr;
     MTL::ComputePipelineState* m_psoFlowRefineL2 = nullptr;
     MTL::ComputePipelineState* m_psoFlowSmooth = nullptr;
@@ -54,8 +55,11 @@ private:
     int m_currIdx = 0;
 
     MTL::Texture* m_flow4 = nullptr;
+    MTL::Texture* m_flow4Med = nullptr;
     MTL::Texture* m_flow3 = nullptr;
+    MTL::Texture* m_flow3Med = nullptr;
     MTL::Texture* m_flow2 = nullptr;
+    MTL::Texture* m_flow2Med = nullptr;
     MTL::Texture* m_flowSmooth = nullptr;
     MTL::Texture* m_interpTex = nullptr;
     MTL::Texture* m_interpView = nullptr;
