@@ -105,164 +105,12 @@ MetalPipelineCache::MetalPipelineCache(class MetalRenderer* metalRenderer) : m_m
 
 MetalPipelineCache::~MetalPipelineCache()
 {
-    CloseBinaryArchive();
     for (auto& [key, pipelineObj] : m_pipelineCache)
     {
         if (pipelineObj->m_pipeline)
             pipelineObj->m_pipeline->release();
         delete pipelineObj;
     }
-}
-
-void MetalPipelineCache::OpenBinaryArchive(uint64 cacheTitleId)
-{
-    std::unique_lock lock(m_binaryArchiveMutex);
-    if (m_binaryArchive)
-        return;
-
-    std::error_code ec;
-    fs::create_directories(ActiveSettings::GetCachePath("shaderCache/precompiled"), ec);
-    m_binaryArchivePath = ActiveSettings::GetCachePath("shaderCache/precompiled/{:016x}_mtlarchive.bin", cacheTitleId);
-
-    auto* pool = NS::AutoreleasePool::alloc()->init();
-    MTL::BinaryArchiveDescriptor* desc = MTL::BinaryArchiveDescriptor::alloc()->init();
-    NS::Error* error = nullptr;
-    bool loadedExisting = false;
-
-    if (fs::exists(m_binaryArchivePath, ec))
-    {
-        std::string utf8Path = _pathToUtf8(m_binaryArchivePath);
-        desc->setUrl(NS::URL::fileURLWithPath(NS::String::string(utf8Path.c_str(), NS::UTF8StringEncoding)));
-        m_binaryArchive = m_mtlr->GetDevice()->newBinaryArchive(desc, &error);
-        if (m_binaryArchive)
-        {
-            loadedExisting = true;
-        }
-        else
-        {
-            cemuLog_log(LogType::Force, "Metal binary archive incompatible or corrupt (recreating): {}",
-                        error && error->localizedDescription() ? error->localizedDescription()->utf8String() : "unknown");
-            fs::remove(m_binaryArchivePath, ec);
-            desc->setUrl(nullptr);
-            error = nullptr;
-            m_binaryArchive = m_mtlr->GetDevice()->newBinaryArchive(desc, &error);
-        }
-    }
-    else
-    {
-        m_binaryArchive = m_mtlr->GetDevice()->newBinaryArchive(desc, &error);
-    }
-
-    if (m_binaryArchive)
-    {
-        m_binaryArchiveArray = NS::Array::array(m_binaryArchive)->retain();
-        cemuLog_log(LogType::Force, "Metal binary archive {} ({})",
-                    loadedExisting ? "loaded" : "created", _pathToUtf8(m_binaryArchivePath));
-    }
-    else
-    {
-        cemuLog_log(LogType::Force, "Failed to create Metal binary archive: {}",
-                    error && error->localizedDescription() ? error->localizedDescription()->utf8String() : "unknown");
-    }
-
-    desc->release();
-    pool->release();
-}
-
-void MetalPipelineCache::FlushBinaryArchive(bool force)
-{
-    const uint32 dirty = m_binaryArchiveDirtyCount.load(std::memory_order_relaxed);
-    if (dirty == 0 || (!force && dirty < 32))
-        return;
-
-    std::unique_lock lock(m_binaryArchiveMutex);
-    if (!m_binaryArchive || m_binaryArchivePath.empty())
-        return;
-    const uint32 curDirty = m_binaryArchiveDirtyCount.load(std::memory_order_relaxed);
-    if (curDirty == 0 || (!force && curDirty < 32))
-        return;
-
-    auto* pool = NS::AutoreleasePool::alloc()->init();
-    fs::path tmpPath = m_binaryArchivePath;
-    tmpPath += ".tmp";
-    std::string utf8Tmp = _pathToUtf8(tmpPath);
-    NS::URL* tmpUrl = NS::URL::fileURLWithPath(NS::String::string(utf8Tmp.c_str(), NS::UTF8StringEncoding));
-    NS::Error* error = nullptr;
-    if (m_binaryArchive->serializeToURL(tmpUrl, &error))
-    {
-        std::error_code ec;
-        fs::rename(tmpPath, m_binaryArchivePath, ec);
-        if (!ec)
-        {
-            m_binaryArchiveDirtyCount.store(0, std::memory_order_relaxed);
-        }
-        else
-        {
-            fs::remove(tmpPath, ec);
-        }
-    }
-    else
-    {
-        cemuLog_log(LogType::Force, "Failed to serialize Metal binary archive: {}",
-                    error && error->localizedDescription() ? error->localizedDescription()->utf8String() : "unknown");
-        std::error_code ec;
-        fs::remove(tmpPath, ec);
-    }
-    pool->release();
-}
-
-void MetalPipelineCache::CloseBinaryArchive()
-{
-    FlushBinaryArchive(true);
-    std::unique_lock lock(m_binaryArchiveMutex);
-    if (m_binaryArchiveArray)
-    {
-        m_binaryArchiveArray->release();
-        m_binaryArchiveArray = nullptr;
-    }
-    if (m_binaryArchive)
-    {
-        m_binaryArchive->release();
-        m_binaryArchive = nullptr;
-    }
-}
-
-MTL::RenderPipelineState* MetalPipelineCache::CreateRenderPipelineWithArchive(MTL::RenderPipelineDescriptor* desc, NS::Error** error)
-{
-    // Fast path: check binary archive under shared lock (allows concurrent compiler threads)
-    {
-        std::shared_lock lock(m_binaryArchiveMutex);
-        if (m_binaryArchiveArray)
-        {
-            auto* pool = NS::AutoreleasePool::alloc()->init();
-            desc->setBinaryArchives(m_binaryArchiveArray);
-            NS::Error* missErr = nullptr;
-            MTL::RenderPipelineState* cached = m_mtlr->GetDevice()->newRenderPipelineState(
-                desc, MTL::PipelineOptionFailOnBinaryArchiveMiss, nullptr, &missErr);
-            desc->setBinaryArchives(nullptr);
-            pool->release();
-            if (cached)
-                return cached;
-        }
-    }
-
-    // Archive miss: compile normally, then record into the binary archive for future launches
-    MTL::RenderPipelineState* pipeline = m_mtlr->GetDevice()->newRenderPipelineState(desc, MTL::PipelineOptionNone, nullptr, error);
-    if (pipeline)
-    {
-        std::unique_lock lock(m_binaryArchiveMutex);
-        if (m_binaryArchive)
-        {
-            auto* pool = NS::AutoreleasePool::alloc()->init();
-            NS::Error* addErr = nullptr;
-            if (m_binaryArchive->addRenderPipelineFunctions(desc, &addErr))
-            {
-                m_binaryArchiveDirtyCount.fetch_add(1, std::memory_order_relaxed);
-            }
-            pool->release();
-        }
-    }
-    return pipeline;
 }
 
 PipelineObject* MetalPipelineCache::GetRenderPipelineState(const LatteFetchShader* fetchShader, const LatteDecompilerShader* vertexShader, const LatteDecompilerShader* geometryShader, const LatteDecompilerShader* pixelShader, const MetalAttachmentsInfo& lastUsedAttachmentsInfo, const MetalAttachmentsInfo& activeAttachmentsInfo, Vector2i extend, uint32 indexCount, const LatteContextRegister& lcr)
@@ -427,7 +275,6 @@ uint32 MetalPipelineCache::BeginLoading(uint64 cacheTitleId)
 	std::error_code ec;
 	fs::create_directories(ActiveSettings::GetCachePath("shaderCache/transferable"), ec);
 	const auto pathCacheFile = ActiveSettings::GetCachePath("shaderCache/transferable/{:016x}_mtlpipeline.bin", cacheTitleId);
-	OpenBinaryArchive(cacheTitleId);
 
 	// init cache loader state
 	g_mtlCacheState.pipelineLoadIndex = 0;
@@ -509,13 +356,11 @@ void MetalPipelineCache::EndLoading()
 	{
 		m_compilationQueue.push({}); // push empty workload for every thread. Threads then will shutdown after checking for m_numCompilationThreads == 0
 	}
-	FlushBinaryArchive(true);
 	// keep cache file open for writing of new pipelines
 }
 
 void MetalPipelineCache::Close()
 {
-    CloseBinaryArchive();
     if(s_cache)
     {
         delete s_cache;
@@ -781,6 +626,5 @@ void MetalPipelineCache::WorkerThread()
 		uint64 nameB = *(uint64be*)(hash + 8);
 		s_cache->AddFileAsync({ nameA, nameB }, blob.data(), blob.size());
 		delete job;
-		FlushBinaryArchive(false);
 	}
 }

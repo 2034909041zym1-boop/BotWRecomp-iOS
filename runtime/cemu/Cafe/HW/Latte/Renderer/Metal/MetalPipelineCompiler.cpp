@@ -1,5 +1,4 @@
 #include "Cafe/HW/Latte/Renderer/Metal/MetalCommon.h"
-#include "Cafe/HW/Latte/Renderer/Metal/MetalPipelineCache.h"
 #include "Cafe/HW/Latte/Renderer/Metal/MetalPipelineCompiler.h"
 #include "Cafe/HW/Latte/Renderer/Metal/MetalRenderer.h"
 #include "Cafe/HW/Latte/Renderer/Metal/CachedFBOMtl.h"
@@ -371,7 +370,7 @@ bool MetalPipelineCompiler::Compile(bool forceCompile, bool isRenderThread, bool
 #ifdef CEMU_DEBUG_ASSERT
         desc->setLabel(GetLabel("Render pipeline state", desc));
 #endif
-       	pipeline = MetalPipelineCache::GetInstance().CreateRenderPipelineWithArchive(desc, &error);
+       	pipeline = m_mtlr->GetDevice()->newRenderPipelineState(desc, MTL::PipelineOptionNone, nullptr, &error);
     }
     auto end = std::chrono::high_resolution_clock::now();
 
