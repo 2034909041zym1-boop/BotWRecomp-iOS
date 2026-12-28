@@ -79,15 +79,18 @@ LatteTextureMtl::LatteTextureMtl(class MetalRenderer* mtlRenderer, Latte::E_DIM 
 	m_isAlternateFormat = GetMtlPixelFormatInfo(format, isDepth).isAlternateFormat;
 	desc->setPixelFormat(pixelFormat);
 
-	// Omit MTLTextureUsagePixelFormatView by default on Apple Silicon so hardware lossless
-	// texture/framebuffer compression stays enabled (swizzle, mip/slice subsets, and linear<->sRGB
-	// views do not require PixelFormatView). Combined depth-stencil formats keep it for stencil views,
-	// and rare cross-format views lazily promote via EnablePixelFormatView().
+	// Omit MTLTextureUsagePixelFormatView on renderable textures (except combined depth-stencil)
+	// so Apple Silicon hardware lossless framebuffer compression stays enabled.
+	// Non-renderable textures (BCn, static UI/font/mask textures) keep PixelFormatView upfront
+	// at zero bandwidth cost because they are frequently sampled with custom swizzles or views;
+	// renderable textures lazily promote via EnablePixelFormatView() if a non-identity swizzle,
+	// different textureType, or cross-format view is ever requested.
+	const bool renderable = FormatIsRenderable(format);
 	MTL::TextureUsage usage = MTL::TextureUsageShaderRead;
-	if (isDepth && GetMtlPixelFormatInfo(format, true).hasStencil)
-		usage |= MTL::TextureUsagePixelFormatView;
-	if (FormatIsRenderable(format))
+	if (renderable)
 		usage |= MTL::TextureUsageRenderTarget;
+	if (!renderable || (isDepth && GetMtlPixelFormatInfo(format, true).hasStencil))
+		usage |= MTL::TextureUsagePixelFormatView;
 	desc->setUsage(usage);
 
 	m_texture = mtlRenderer->GetDevice()->newTexture(desc);

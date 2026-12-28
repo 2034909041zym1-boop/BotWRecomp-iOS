@@ -110,10 +110,7 @@ MTL::Texture* LatteTextureViewMtl::GetSwizzledView(uint32 gpuSamplerSwizzle)
         return m_rgbaView;
     }
 
-    // First, try to find a view in the cache
-
-    // Fast cache
-    sint32 freeIndex = -1;
+    // First, try to find a view in the fast cache
     for (sint32 i = 0; i < std::size(m_viewCache); i++)
     {
         const auto& entry = m_viewCache[i];
@@ -121,25 +118,29 @@ MTL::Texture* LatteTextureViewMtl::GetSwizzledView(uint32 gpuSamplerSwizzle)
         {
             return entry.texture;
         }
-        else if (entry.key == INVALID_SWIZZLE && freeIndex == -1)
-        {
-            freeIndex = i;
-        }
     }
 
-    // Fallback cache
-    auto& fallbackEntry = m_fallbackViewCache[gpuSamplerSwizzle];
-    if (fallbackEntry)
+    // Fallback cache (do NOT hold reference across CreateSwizzledView, which may trigger RebuildViews())
+    if (auto it = m_fallbackViewCache.find(gpuSamplerSwizzle); it != m_fallbackViewCache.end() && it->second)
     {
-        return fallbackEntry;
+        return it->second;
     }
 
     MTL::Texture* texture = CreateSwizzledView(gpuSamplerSwizzle);
-    if (freeIndex != -1)
-        m_viewCache[freeIndex] = {gpuSamplerSwizzle, texture};
-    else
-        fallbackEntry = texture;
+    if (!texture)
+        return nullptr;
 
+    // Re-scan fast cache for a free slot in case CreateSwizzledView rebuilt caches
+    for (sint32 i = 0; i < std::size(m_viewCache); i++)
+    {
+        if (m_viewCache[i].key == INVALID_SWIZZLE)
+        {
+            m_viewCache[i] = {gpuSamplerSwizzle, texture};
+            return texture;
+        }
+    }
+
+    m_fallbackViewCache[gpuSamplerSwizzle] = texture;
     return texture;
 }
 
@@ -247,14 +248,24 @@ MTL::Texture* LatteTextureViewMtl::CreateSwizzledView(uint32 gpuSamplerSwizzle)
         return baseTex->retain();
     }
 
-    if (!IsSameOrSRGBFormatPair(baseTex->pixelFormat(), pixelFormat) &&
-        !(baseTex->usage() & MTL::TextureUsagePixelFormatView))
+    const bool needsPixelFormatView =
+        !IsSameOrSRGBFormatPair(baseTex->pixelFormat(), pixelFormat) ||
+        (textureType != baseTex->textureType()) ||
+        !isIdentitySwizzle;
+
+    if (needsPixelFormatView && !(baseTex->usage() & MTL::TextureUsagePixelFormatView))
     {
         m_baseTexture->EnablePixelFormatView(m_rgbaView == nullptr ? this : nullptr, pixelFormat);
         baseTex = m_baseTexture->GetTexture();
     }
 
     MTL::Texture* texture = baseTex->newTextureView(pixelFormat, textureType, NS::Range::Make(baseLevel, levelCount), NS::Range::Make(baseLayer, layerCount), swizzle);
+    if (!texture && !(baseTex->usage() & MTL::TextureUsagePixelFormatView))
+    {
+        m_baseTexture->EnablePixelFormatView(m_rgbaView == nullptr ? this : nullptr, pixelFormat);
+        baseTex = m_baseTexture->GetTexture();
+        texture = baseTex->newTextureView(pixelFormat, textureType, NS::Range::Make(baseLevel, levelCount), NS::Range::Make(baseLayer, layerCount), swizzle);
+    }
 
     return texture;
 }
