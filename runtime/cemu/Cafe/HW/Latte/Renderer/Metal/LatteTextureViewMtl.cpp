@@ -249,7 +249,7 @@ MTL::Texture* LatteTextureViewMtl::CreateSwizzledView(uint32 gpuSamplerSwizzle)
     }
 
     const bool needsPixelFormatView =
-        !IsSameOrSRGBFormatPair(baseTex->pixelFormat(), pixelFormat) ||
+        (pixelFormat != baseTex->pixelFormat()) ||
         (textureType != baseTex->textureType()) ||
         !isIdentitySwizzle;
 

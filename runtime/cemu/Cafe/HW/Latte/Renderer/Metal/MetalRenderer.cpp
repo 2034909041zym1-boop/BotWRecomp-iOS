@@ -1136,33 +1136,8 @@ void MetalRenderer::texture_clearColorSlice(LatteTexture* hostTexture, sint32 sl
     }
 
     auto* texMtl = static_cast<LatteTextureMtl*>(hostTexture);
-    if (hostTexture->dim == Latte::E_DIM::DIM_3D)
-    {
-        FlushPendingClear(texMtl);
-        ClearColorTextureInternal(texMtl->GetTexture(), sliceIndex, mipIndex, r, g, b, a);
-        return;
-    }
-
-    if (m_encoderType == MetalEncoderType::Render && IsTextureInActiveRenderPass(texMtl))
-        EndEncoding();
-
-    if (texMtl->m_pendingClear.active &&
-        (texMtl->m_pendingClear.isDepth || texMtl->m_pendingClear.slice != sliceIndex || texMtl->m_pendingClear.mip != mipIndex))
-    {
-        FlushPendingClear(texMtl);
-    }
-
-    const bool wasActive = texMtl->m_pendingClear.active;
-    texMtl->m_pendingClear.active = true;
-    texMtl->m_pendingClear.isDepth = false;
-    texMtl->m_pendingClear.slice = sliceIndex;
-    texMtl->m_pendingClear.mip = mipIndex;
-    texMtl->m_pendingClear.r = r;
-    texMtl->m_pendingClear.g = g;
-    texMtl->m_pendingClear.b = b;
-    texMtl->m_pendingClear.a = a;
-    if (!wasActive)
-        m_pendingClearTextures.push_back(texMtl);
+    FlushPendingClear(texMtl);
+    ClearColorTextureInternal(texMtl->GetTexture(), sliceIndex, mipIndex, r, g, b, a);
 }
 
 void MetalRenderer::ExecuteDepthClearInternal(MTL::Texture* mtlTexture, uint32 sliceIndex, sint32 mipIndex, bool clearDepth, bool clearStencil, float depthValue, uint32 stencilValue)
@@ -1208,42 +1183,8 @@ void MetalRenderer::texture_clearDepthSlice(LatteTexture* hostTexture, uint32 sl
     }
 
     auto* texMtl = static_cast<LatteTextureMtl*>(hostTexture);
-    if (hostTexture->dim == Latte::E_DIM::DIM_3D)
-    {
-        FlushPendingClear(texMtl);
-        ExecuteDepthClearInternal(texMtl->GetTexture(), sliceIndex, mipIndex, clearDepth, clearStencil, depthValue, stencilValue);
-        return;
-    }
-
-    if (m_encoderType == MetalEncoderType::Render && IsTextureInActiveRenderPass(texMtl))
-        EndEncoding();
-
-    if (texMtl->m_pendingClear.active &&
-        (!texMtl->m_pendingClear.isDepth || texMtl->m_pendingClear.slice != (sint32)sliceIndex || texMtl->m_pendingClear.mip != mipIndex))
-    {
-        FlushPendingClear(texMtl);
-    }
-
-    const bool wasActive = texMtl->m_pendingClear.active;
-    if (!wasActive)
-    {
-        texMtl->m_pendingClear = {};
-        texMtl->m_pendingClear.active = true;
-        texMtl->m_pendingClear.isDepth = true;
-        texMtl->m_pendingClear.slice = (sint32)sliceIndex;
-        texMtl->m_pendingClear.mip = mipIndex;
-        m_pendingClearTextures.push_back(texMtl);
-    }
-    if (clearDepth)
-    {
-        texMtl->m_pendingClear.clearDepth = true;
-        texMtl->m_pendingClear.depth = depthValue;
-    }
-    if (clearStencil)
-    {
-        texMtl->m_pendingClear.clearStencil = true;
-        texMtl->m_pendingClear.stencil = stencilValue;
-    }
+    FlushPendingClear(texMtl);
+    ExecuteDepthClearInternal(texMtl->GetTexture(), sliceIndex, mipIndex, clearDepth, clearStencil, depthValue, stencilValue);
 }
 
 void MetalRenderer::OnTextureDestroyed(LatteTextureMtl* tex)
